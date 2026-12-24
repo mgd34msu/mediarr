@@ -12,7 +12,7 @@ use mediarr_core::files::NewMediaFile;
 use mediarr_core::media::library::{
     Item, NewItem, NewTitle, NewVersion, TitleDetail, Version, VersionChange,
 };
-use mediarr_core::media_info::MediaInfo;
+use mediarr_core::media_info::{MediaInfo, SCHEMA_REVISION};
 use mediarr_core::{Error, Result};
 use mediarr_indexers::model::IndexerFlag;
 use mediarr_releases::ReleaseKind;
@@ -536,8 +536,19 @@ fn seconds(value: Option<&Value>) -> Option<f64> {
 }
 
 /// Media info, from the API's summary or the database's full record.
-fn media_info(raw: Option<&Value>) -> Option<MediaInfo> {
+fn media_info(app: Option<SourceApp>, raw: Option<&Value>) -> Option<MediaInfo> {
     let m = raw.filter(|m| m.is_object())?;
+    // A database keeps what the program's own analysis read, under other names than its API
+    // and with ffprobe's names for the codecs.
+    let has = |key: &str| v::get(m, key).is_some();
+    if ["videoFormat", "schemaRevision", "containerFormat"].iter().any(|key| has(key))
+        || has("audioFormat") && !has("audioCodec")
+    {
+        return Some(match app {
+            Some(SourceApp::Lidarr) => stored_audio(m),
+            _ => stored_media(app, m),
+        });
+    }
     let text = |keys: &[&str]| keys.iter().find_map(|k| v::s(m, k)).filter(|s| !s.is_empty());
     let int = |keys: &[&str]| keys.iter().find_map(|k| v::i(m, k));
     let (mut width, mut height) = (int(&["width"]), int(&["height"]));
@@ -548,11 +559,10 @@ fn media_info(raw: Option<&Value>) -> Option<MediaInfo> {
         height = height.or(h);
     }
     Some(MediaInfo {
-        schema_revision: v::i32_of(m, "schemaRevision").unwrap_or(mediarr_core::media_info::SCHEMA_REVISION),
-        container: text(&["containerFormat", "container"]),
-        video_format: text(&["videoFormat"]),
-        video_codec: text(&["videoCodec", "videoFormat"]),
-        video_codec_id: text(&["videoCodecID", "videoCodecId"]),
+        schema_revision: mediarr_core::media_info::SCHEMA_REVISION,
+        container: text(&["container"]),
+        video_codec: text(&["videoCodec"]),
+        video_codec_id: text(&["videoCodecId"]),
         video_profile: text(&["videoProfile"]),
         video_bitrate: int(&["videoBitrate"]),
         video_bit_depth: int(&["videoBitDepth"]).and_then(|d| i32::try_from(d).ok()),
@@ -567,8 +577,7 @@ fn media_info(raw: Option<&Value>) -> Option<MediaInfo> {
         height: height.and_then(|h| i32::try_from(h).ok()),
         video_fps: v::f(m, "videoFps"),
         scan_type: text(&["scanType"]),
-        audio_format: text(&["audioFormat"]),
-        audio_codec: text(&["audioCodec", "audioFormat"]),
+        audio_codec: text(&["audioCodec"]),
         audio_profile: text(&["audioProfile"]),
         audio_bitrate: int(&["audioBitrate", "audioBitRate"]),
         audio_channels: v::f(m, "audioChannels").or_else(|| v::f(m, "audioChannelsContainer")),
@@ -579,7 +588,185 @@ fn media_info(raw: Option<&Value>) -> Option<MediaInfo> {
         subtitles: split_list(v::get(m, "subtitles")),
         run_time: seconds(v::get(m, "runTime")),
         title: text(&["title"]),
+        ..MediaInfo::default()
     })
+}
+
+/// The kind of HDR, as Mediarr names it, that Radarr and Sonarr store as a name or a number.
+fn hdr_type(app: Option<SourceApp>, stored: &Value) -> Option<&'static str> {
+    const NAMES: &[(&str, &str)] = &[
+        ("pq10", "PQ"),
+        ("hdr10", "HDR10"),
+        ("hdr10Plus", "HDR10Plus"),
+        ("hlg10", "HLG"),
+        ("dolbyVision", "DV"),
+        ("dolbyVisionHdr10", "DV HDR10"),
+        ("dolbyVisionSdr", "DV SDR"),
+        ("dolbyVisionHlg", "DV HLG"),
+        ("dolbyVisionHdr10Plus", "DV HDR10Plus"),
+    ];
+    if let Some(name) = stored.as_str() {
+        return NAMES.iter().find(|(from, _)| from.eq_ignore_ascii_case(name)).map(|(_, to)| *to);
+    }
+    // Both start at none; Sonarr has one more before the named kinds, "some HDR".
+    let first = if app == Some(SourceApp::Sonarr) { 2 } else { 1 };
+    let place = usize::try_from(v::as_i64(stored)?.checked_sub(first)?).ok()?;
+    NAMES.get(place).map(|(_, to)| *to)
+}
+
+/// Radarr's and Sonarr's stored analysis, put as ffprobe reports a file so that it is named as
+/// Mediarr's own analysis names it. It counts as older than that, so the next scan of a file
+/// that is here reads it again.
+fn stored_media(app: Option<SourceApp>, m: &Value) -> MediaInfo {
+    let text = |record: &Value, key: &str| v::s(record, key).filter(|s| !s.is_empty());
+    let mut streams = Vec::new();
+    let stream = |kind: &str, pairs: Vec<(&str, Option<Value>)>| {
+        let mut out = Map::from_iter([("codec_type".to_string(), Value::from(kind))]);
+        out.extend(pairs.into_iter().filter_map(|(k, value)| Some((k.to_string(), value?))));
+        Value::Object(out)
+    };
+    let number = |record: &Value, key: &str| v::i(record, key).filter(|n| *n > 0).map(Value::from);
+    let string = |record: &Value, key: &str| text(record, key).map(Value::from);
+    if text(m, "videoFormat").is_some() {
+        streams.push(stream(
+            "video",
+            vec![
+                ("codec_name", string(m, "videoFormat")),
+                ("profile", string(m, "videoProfile")),
+                ("codec_tag_string", string(m, "videoCodecID")),
+                ("width", number(m, "width")),
+                ("height", number(m, "height")),
+                ("bit_rate", number(m, "videoBitrate")),
+                ("bits_per_raw_sample", number(m, "videoBitDepth")),
+                ("color_primaries", string(m, "videoColourPrimaries")),
+                ("color_transfer", string(m, "videoTransferCharacteristics")),
+                ("field_order", text(m, "scanType").map(|s| Value::from(s.to_ascii_lowercase()))),
+            ],
+        ));
+    }
+    let audio = |record: &Value, name: [&str; 6]| {
+        let [format, codec_id, profile, bitrate, channels, positions] = name;
+        let mut profile = text(record, profile).unwrap_or_default();
+        // The codec id says Atmos where the profile does not.
+        if text(record, codec_id)
+            .is_some_and(|id| ["thd+", "ec+3"].iter().any(|atmos| id.eq_ignore_ascii_case(atmos)))
+        {
+            profile.push_str(" Atmos");
+        }
+        stream(
+            "audio",
+            vec![
+                ("codec_name", string(record, format)),
+                ("profile", Some(profile).filter(|p| !p.is_empty()).map(Value::from)),
+                ("bit_rate", number(record, bitrate)),
+                ("channels", number(record, channels)),
+                ("channel_layout", string(record, positions)),
+                ("tags", text(record, "language").map(|l| serde_json::json!({ "language": l }))),
+            ],
+        )
+    };
+    // Newer records list the streams; older ones describe the first and count the rest.
+    let listed = v::arr(m, "audioStreams");
+    if listed.is_empty() {
+        if text(m, "audioFormat").is_some() {
+            streams.push(audio(
+                m,
+                [
+                    "audioFormat",
+                    "audioCodecID",
+                    "audioProfile",
+                    "audioBitrate",
+                    "audioChannels",
+                    "audioChannelPositions",
+                ],
+            ));
+        }
+    } else {
+        streams.extend(listed.iter().map(|s| {
+            audio(s, ["format", "codecId", "profile", "bitrate", "channels", "channelPositions"])
+        }));
+    }
+    streams.extend(v::arr(m, "subtitleStreams").iter().map(|s| {
+        stream(
+            "subtitle",
+            vec![("tags", text(s, "language").map(|l| serde_json::json!({ "language": l })))],
+        )
+    }));
+    let probe = serde_json::json!({
+        "streams": streams,
+        "format": { "format_name": text(m, "containerFormat") },
+    });
+    let mut info = mediarr_core::media_info::from_probe(&probe);
+    info.schema_revision = 0;
+    info.run_time = seconds(v::get(m, "runTime"));
+    info.video_fps = v::f(m, "videoFps").filter(|fps| *fps > 0.0);
+    info.video_multi_view_count =
+        v::i32_of(m, "videoMultiViewCount").unwrap_or(info.video_multi_view_count);
+    let hdr = v::get(m, "videoHdrFormat");
+    let kind = hdr.and_then(|h| hdr_type(app, h));
+    let some_hdr = kind.is_some()
+        || app == Some(SourceApp::Sonarr)
+            && hdr.is_some_and(|h| {
+                v::as_i64(h) == Some(1) || h.as_str().is_some_and(|h| h.eq_ignore_ascii_case("unknownHdr"))
+            });
+    info.video_dynamic_range = some_hdr.then(|| "HDR".to_string());
+    info.video_dynamic_range_type = kind.map(str::to_string);
+    if listed.is_empty() {
+        info.audio_stream_count = v::i32_of(m, "audioStreamCount").unwrap_or(info.audio_stream_count);
+        if info.audio_languages.is_empty() {
+            info.audio_languages = split_list(v::get(m, "audioLanguages"));
+        }
+    }
+    if info.subtitles.is_empty() {
+        info.subtitles = split_list(v::get(m, "subtitles"));
+    }
+    info
+}
+
+/// The codec Lidarr's tag reader describes (`MPEG Version 1 Audio, Layer 3`), as Mediarr's
+/// names it.
+fn audio_codec_name(described: &str) -> String {
+    let text = described.to_ascii_lowercase();
+    // In this order: the description of an Apple Lossless file names MPEG-4 too.
+    let known = [
+        ("layer 3", "MP3"),
+        ("mp3", "MP3"),
+        ("layer 2", "MP2"),
+        ("layer 1", "MP1"),
+        ("flac", "FLAC"),
+        ("alac", "ALAC"),
+        ("mpeg-4", "AAC"),
+        ("mp4a", "AAC"),
+        ("aac", "AAC"),
+        ("opus", "Opus Version 1 Audio"),
+        ("vorbis", "OGG"),
+        ("wavpack", "WavPack"),
+        ("monkey", "monkey's audio"),
+        ("wma", "WMA"),
+        ("windows media", "WMA"),
+        ("pcm", "PCM"),
+    ];
+    known
+        .iter()
+        .find(|(word, _)| text.contains(word))
+        .map_or_else(|| described.to_string(), |(_, name)| (*name).to_string())
+}
+
+/// Lidarr's stored record of a track's file.
+fn stored_audio(m: &Value) -> MediaInfo {
+    let int = |key: &str| v::i(m, key).filter(|n| *n > 0);
+    let codec = v::s(m, "audioFormat").filter(|s| !s.is_empty()).map(|s| audio_codec_name(&s));
+    MediaInfo {
+        audio_format: codec.clone(),
+        audio_codec: codec,
+        // Lidarr counts kilobits.
+        audio_bitrate: int("audioBitrate").map(|kbps| kbps * 1000),
+        audio_channels: v::f(m, "audioChannels").filter(|c| *c > 0.0),
+        audio_stream_count: 1,
+        audio_sample_rate: int("audioSampleRate").and_then(|n| i32::try_from(n).ok()),
+        audio_bits_per_sample: int("audioBits").and_then(|n| i32::try_from(n).ok()),
+        ..MediaInfo::default()
+    }
 }
 
 /// The names of the languages of a file: `[{ id, name }]` from the API, `[1, 2]` from the
@@ -1300,18 +1487,29 @@ async fn adopt_files(
             }
         }
         let (quality, quality_name) = file_quality(lib.kind, file);
+        let size = v::i(file, "size").unwrap_or(0);
+        let mut info = media_info(src.app, v::get(file, "mediaInfo"));
+        // Mediarr's own analysis of the same file is not given up for the install's.
+        if info.as_ref().is_some_and(|m| m.schema_revision < SCHEMA_REVISION)
+            && let Some(own) = existing
+                .filter(|f| f.size == size)
+                .and_then(|f| f.media_info.as_ref())
+                .filter(|m| m.schema_revision >= SCHEMA_REVISION)
+        {
+            info = Some(own.clone());
+        }
         let new = NewMediaFile {
             title_id: detail.title.id,
             version_id: version.id,
             item_ids,
             relative_path: relative_path.clone(),
-            size: v::i(file, "size").unwrap_or(0),
+            size,
             quality,
             quality_name,
             languages: languages(file),
             custom_formats: Vec::new(),
             custom_format_score: 0,
-            media_info: media_info(v::get(file, "mediaInfo")),
+            media_info: info,
             release_group: v::s(file, "releaseGroup").filter(|g| !g.is_empty()),
             edition: v::s(file, "edition").filter(|e| !e.is_empty()),
             scene_name: v::s(file, "sceneName").filter(|s| !s.is_empty()),
