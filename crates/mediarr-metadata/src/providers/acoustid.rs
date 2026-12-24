@@ -119,9 +119,10 @@ impl Provider for AcoustId {
     }
 
     async fn test(&self, session: &Session) -> Result<String> {
-        // A lookup by a track id AcoustID has had for many years.
-        let ask = Ask::get(API, &["track", "list_by_mbid"])?
-            .query("mbid", "4e0d8649-1f89-44f3-91af-4c0dbee81f28")
+        // A lookup by a track id of AcoustID's own examples. Unlike its other calls, a lookup
+        // needs the application's key.
+        let ask = Ask::get(API, &["lookup"])?
+            .query("trackid", "9ff43b6a-4f16-427c-93c2-92307ca505e0")
             .query("format", "json");
         let found = session.json(Class::Search, ask).await?;
         match text(&found, "status").as_deref() {
