@@ -21,6 +21,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::pipeline::Pipeline;
+use crate::rows::{self, Dates, Holding, Node};
 
 /// Something the library wants: a whole title's version, or an item of it.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -180,7 +181,7 @@ fn runtime(data: &Value) -> Option<Duration> {
 /// The day an item comes out on, as its network or label counts it, and from when it is out. An
 /// episode is out once its broadcast has ended or, where its time is not known, once its day is
 /// over.
-fn item_dates(data: &Value) -> Option<(NaiveDate, DateTime<Utc>)> {
+fn item_dates(data: &Value) -> Dates {
     let moment = broadcast(data);
     if let Some(day) = date_of(data.get("airDate")) {
         let day_over = day + Duration::days(1) - Duration::seconds(1);
@@ -199,21 +200,119 @@ fn title_release(title: &Title) -> Option<DateTime<Utc>> {
         .find_map(|k| date_of(title.data.get(*k)))
 }
 
+/// The items below each item of a title, by where they are in the list of its items.
+fn children_of(items: &[Node]) -> HashMap<i64, Vec<usize>> {
+    let mut children: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        if let Some(parent) = item.parent_id {
+            children.entry(parent).or_default().push(index);
+        }
+    }
+    children
+}
+
 /// The items below `item` that files hold for a version: every descendant, except that
 /// below a kind of which one child is the wanted one (an album's releases) only the wanted
 /// child is followed. `all` gives every descendant whatever is wanted.
-fn leaves_below(items: &[Item], exclusive: &[String], item: &Item, version_id: i64, all: bool) -> Vec<i64> {
-    let children: Vec<&Item> = items.iter().filter(|i| i.parent_id == Some(item.id)).collect();
-    if children.is_empty() {
-        return vec![item.id];
-    }
-    let followed: Vec<&Item> = match children.first() {
+fn leaves_below(
+    items: &[Node],
+    children: &HashMap<i64, Vec<usize>>,
+    exclusive: &[String],
+    item: &Node,
+    version_id: i64,
+    all: bool,
+) -> Vec<i64> {
+    let Some(below) = children.get(&item.id) else { return vec![item.id] };
+    let below = below.iter().filter_map(|index| items.get(*index));
+    let followed: Vec<&Node> = match below.clone().next() {
         Some(first) if !all && exclusive.contains(&first.kind) => {
-            children.iter().copied().filter(|c| c.monitored_in.contains(&version_id)).take(1).collect()
+            below.filter(|child| child.monitored_in.contains(&version_id)).take(1).collect()
         }
-        _ => children,
+        _ => below.collect(),
     };
-    followed.into_iter().flat_map(|c| leaves_below(items, exclusive, c, version_id, all)).collect()
+    followed
+        .into_iter()
+        .flat_map(|child| leaves_below(items, children, exclusive, child, version_id, all))
+        .collect()
+}
+
+/// One wanted thing, with only what sorting it and searching for it take.
+#[derive(Debug)]
+struct Want {
+    /// Where its title is in the list of titles.
+    title: usize,
+    version_id: i64,
+    item: Option<i64>,
+    parent: Option<i64>,
+    /// The files there are of it.
+    files: Vec<i64>,
+    date: Option<NaiveDate>,
+    available: bool,
+}
+
+/// What is wanted of one title that has items: those of `item_kind`.
+struct WantedItems<'a> {
+    item_kind: &'a str,
+    exclusive: &'a [String],
+    unmet: &'a HashSet<i64>,
+    cutoff: bool,
+    monitored: bool,
+    now: DateTime<Utc>,
+}
+
+impl WantedItems<'_> {
+    fn of(&self, index: usize, title: &Title, items: &[Node], files: &[Holding], out: &mut Vec<Want>) {
+        let children = children_of(items);
+        for version in &title.versions {
+            // Which files of the version hold which item.
+            let mut held: HashMap<i64, Vec<usize>> = HashMap::new();
+            for (at, file) in files.iter().enumerate().filter(|(_, f)| f.version_id == version.id) {
+                for item in &file.item_ids {
+                    held.entry(*item).or_default().push(at);
+                }
+            }
+            for item in items.iter().filter(|i| i.kind == self.item_kind) {
+                let monitored = version.monitored && item.monitored_in.contains(&version.id);
+                if monitored != self.monitored {
+                    continue;
+                }
+                // An item files hold itself (an episode), or through the items below it (an
+                // album's tracks).
+                let leaves = |all| leaves_below(items, &children, self.exclusive, item, version.id, all);
+                let any_below = leaves(true);
+                let wanted_below = leaves(false);
+                let mut holding: Vec<usize> = std::iter::once(&item.id)
+                    .chain(&any_below)
+                    .filter_map(|id| held.get(id))
+                    .flatten()
+                    .copied()
+                    .collect();
+                holding.sort_unstable();
+                holding.dedup();
+                let holding: Vec<i64> =
+                    holding.into_iter().filter_map(|at| files.get(at)).map(|file| file.id).collect();
+                let incomplete = wanted_below.iter().any(|leaf| !held.contains_key(leaf));
+                let wanted = if self.cutoff {
+                    holding.iter().any(|id| self.unmet.contains(id))
+                } else {
+                    holding.is_empty() || (wanted_below != [item.id] && incomplete)
+                };
+                let available = item.dates.is_some_and(|(_, from)| from <= self.now);
+                if !wanted || (!self.cutoff && !available) {
+                    continue;
+                }
+                out.push(Want {
+                    title: index,
+                    version_id: version.id,
+                    item: Some(item.id),
+                    parent: item.parent_id,
+                    files: holding,
+                    date: item.dates.map(|(day, _)| day),
+                    available,
+                });
+            }
+        }
+    }
 }
 
 /// The files that fall short of the cutoff of their version's profile, by their quality or by
@@ -253,55 +352,58 @@ fn files_short_of_cutoff(
 }
 
 impl Pipeline {
-    async fn wanted(&self, query: &WantedQuery, cutoff: bool) -> Result<Page<WantedEntry>> {
-        let paging = Paging::new(query.page, query.page_size)?;
-        let handler = self.handler(&query.media_type)?;
-        let kind = handler.kind();
+    /// Everything of a media type that is wanted, or of the titles in `only`, and the titles
+    /// it is part of. It comes in the order of the titles and their items.
+    async fn wants(
+        &self,
+        media_type: &str,
+        cutoff: bool,
+        monitored: bool,
+        only: Option<&[i64]>,
+    ) -> Result<(Vec<Title>, Vec<Want>)> {
+        let kind = self.handler(media_type)?.kind();
         let decision = self.core().settings().get::<DecisionSettings>();
         let now = Utc::now();
-        let titles = Arc::new(self.core().library().all_titles(&query.media_type).await?);
+        let library = self.core().library();
+        let mut titles = match only {
+            Some(ids) => library.titles(ids).await?,
+            None => library.all_titles(media_type).await?,
+        };
+        titles.retain(|title| title.media_type == media_type);
+        let titles = Arc::new(titles);
         let ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
-        let files = Arc::new(self.core().files().of_titles(&ids).await?);
-        let unmet = if cutoff {
-            let profiles = self.releases().quality_profiles(&query.media_type).await?;
-            let formats = FileFormats::load(self.core(), &query.media_type).await?;
-            let (titles, files) = (titles.clone(), files.clone());
-            let (propers, monitored) = (decision.download_propers_and_repacks, query.monitored);
-            tokio::task::spawn_blocking(move || {
-                files_short_of_cutoff(kind, &titles, &files, &profiles, &formats, propers, monitored)
+        let db = self.core().db();
+        // Only the cutoff asks what a file is like; otherwise what it holds will do.
+        let mut unmet = HashSet::new();
+        let files: HashMap<i64, Vec<Holding>> = if cutoff {
+            let files = Arc::new(self.core().files().of_titles(&ids).await?);
+            let profiles = self.releases().quality_profiles(media_type).await?;
+            let formats = FileFormats::load(self.core(), media_type).await?;
+            let (titles, shared) = (titles.clone(), files.clone());
+            let propers = decision.download_propers_and_repacks;
+            unmet = tokio::task::spawn_blocking(move || {
+                files_short_of_cutoff(kind, &titles, &shared, &profiles, &formats, propers, monitored)
             })
             .await
-            .map_err(|error| Error::Internal(error.to_string()))?
+            .map_err(|error| Error::Internal(error.to_string()))?;
+            let holding =
+                |f: &MediaFile| Holding { id: f.id, version_id: f.version_id, item_ids: f.item_ids.clone() };
+            files.iter().map(|(title, files)| (*title, files.iter().map(holding).collect())).collect()
         } else {
-            HashSet::new()
+            rows::holdings(db, &ids).await?
         };
-        let exclusive: Vec<String> = self
-            .core()
-            .library()
-            .registry()
-            .get(&query.media_type)
-            .map(|d| d.item_kinds.iter().filter(|k| k.exclusive).map(|k| k.id.clone()).collect())
-            .unwrap_or_default();
-        let mut entries = Vec::new();
-        for title in titles.iter() {
-            let title_files: Vec<&MediaFile> =
-                files.get(&title.id).map(|f| f.iter().collect()).unwrap_or_default();
-            let items = match searched_item(kind) {
-                Some(_) => self.core().library().get_title(title.id).await?.items,
-                None => Vec::new(),
-            };
-            for version in &title.versions {
-                let version_files: Vec<&MediaFile> =
-                    title_files.iter().copied().filter(|f| f.version_id == version.id).collect();
-                match searched_item(kind) {
-                    None => {
-                        if version.monitored != query.monitored {
-                            continue;
-                        }
+        let mut out = Vec::new();
+        match searched_item(kind) {
+            None => {
+                for (index, title) in titles.iter().enumerate() {
+                    let title_files = files.get(&title.id).map(Vec::as_slice).unwrap_or_default();
+                    for version in title.versions.iter().filter(|v| v.monitored == monitored) {
+                        let of_version: Vec<i64> =
+                            title_files.iter().filter(|f| f.version_id == version.id).map(|f| f.id).collect();
                         let wanted = if cutoff {
-                            !version_files.is_empty() && version_files.iter().any(|f| unmet.contains(&f.id))
+                            of_version.iter().any(|id| unmet.contains(id))
                         } else {
-                            version_files.is_empty()
+                            of_version.is_empty()
                         };
                         if !wanted {
                             continue;
@@ -312,71 +414,110 @@ impl Pipeline {
                             }
                             _ => true,
                         };
-                        entries.push(WantedEntry {
-                            title: title.clone(),
+                        out.push(Want {
+                            title: index,
                             version_id: version.id,
-                            version_name: version.name.clone(),
                             item: None,
-                            files: version_files.iter().map(|f| (*f).clone()).collect(),
+                            parent: None,
+                            files: of_version,
+                            date: title_release(title).map(|d| d.date_naive()),
                             available,
-                            release_date: title_release(title).map(|d| d.format("%Y-%m-%d").to_string()),
                         });
                     }
-                    Some(item_kind) => {
-                        for item in items.iter().filter(|i| i.kind == item_kind) {
-                            let monitored = version.monitored && item.monitored_in.contains(&version.id);
-                            if monitored != query.monitored {
-                                continue;
-                            }
-                            // An item files hold itself (an episode), or through the items
-                            // below it (an album's tracks).
-                            let any_below = leaves_below(&items, &exclusive, item, version.id, true);
-                            let wanted_below = leaves_below(&items, &exclusive, item, version.id, false);
-                            let holding: Vec<&MediaFile> = version_files
-                                .iter()
-                                .copied()
-                                .filter(|f| f.item_ids.iter().any(|i| *i == item.id || any_below.contains(i)))
-                                .collect();
-                            let incomplete = wanted_below
-                                .iter()
-                                .any(|leaf| !version_files.iter().any(|f| f.item_ids.contains(leaf)));
-                            let wanted = if cutoff {
-                                holding.iter().any(|f| unmet.contains(&f.id))
-                            } else {
-                                holding.is_empty() || (wanted_below != [item.id] && incomplete)
-                            };
-                            let date = item_dates(&item.data);
-                            let out = date.is_some_and(|(_, from)| from <= now);
-                            if !wanted || (!cutoff && !out) {
-                                continue;
-                            }
-                            entries.push(WantedEntry {
-                                title: title.clone(),
-                                version_id: version.id,
-                                version_name: version.name.clone(),
-                                item: Some(item.clone()),
-                                files: holding.iter().map(|f| (*f).clone()).collect(),
-                                available: out,
-                                release_date: date.map(|(day, _)| day.format("%Y-%m-%d").to_string()),
-                            });
-                        }
+                }
+            }
+            Some(item_kind) => {
+                let exclusive: Vec<String> = library
+                    .registry()
+                    .get(media_type)
+                    .map(|d| d.item_kinds.iter().filter(|k| k.exclusive).map(|k| k.id.clone()).collect())
+                    .unwrap_or_default();
+                // The items of a title that can have nothing wanted are not read.
+                let may_want = |title: &Title| {
+                    if cutoff {
+                        files.get(&title.id).is_some_and(|f| f.iter().any(|f| unmet.contains(&f.id)))
+                    } else {
+                        !monitored || title.versions.iter().any(|v| v.monitored)
+                    }
+                };
+                let asked: Vec<(usize, &Title)> =
+                    titles.iter().enumerate().filter(|(_, title)| may_want(title)).collect();
+                let items_of =
+                    WantedItems { item_kind, exclusive: &exclusive, unmet: &unmet, cutoff, monitored, now };
+                // Episodes have nothing below them, so the seasons need not be read.
+                let only_kind = (kind == ReleaseKind::Episode).then_some(item_kind);
+                for chunk in asked.chunks(rows::AT_A_TIME) {
+                    let chunk_titles: Vec<&Title> = chunk.iter().map(|(_, title)| *title).collect();
+                    let items = rows::nodes(db, &chunk_titles, only_kind, item_dates).await?;
+                    for (index, title) in chunk {
+                        let Some(items) = items.get(&title.id) else { continue };
+                        let title_files = files.get(&title.id).map(Vec::as_slice).unwrap_or_default();
+                        items_of.of(*index, title, items, title_files, &mut out);
                     }
                 }
             }
         }
+        let titles = Arc::unwrap_or_clone(titles);
+        Ok((titles, out))
+    }
+
+    /// The entries for some of what is wanted, with the titles, items and files they name.
+    async fn entries(&self, titles: &[Title], wants: &[Want]) -> Result<Vec<WantedEntry>> {
+        let mut title_ids: Vec<i64> =
+            wants.iter().filter_map(|w| titles.get(w.title)).map(|t| t.id).collect();
+        title_ids.sort_unstable();
+        title_ids.dedup();
+        let files = self.core().files().of_titles(&title_ids).await?;
+        let item_ids: Vec<i64> = wants.iter().filter_map(|w| w.item).collect();
+        let items = rows::items(self.core().db(), &item_ids).await?;
+        let mut out = Vec::new();
+        for want in wants {
+            let Some(title) = titles.get(want.title) else { continue };
+            let Some(version) = title.versions.iter().find(|v| v.id == want.version_id) else { continue };
+            // An item that two versions want is in the list twice.
+            let item = match want.item {
+                Some(id) => match items.get(&id) {
+                    Some(item) => Some(item.clone()),
+                    // It left the library while the list was made.
+                    None => continue,
+                },
+                None => None,
+            };
+            let files = files
+                .get(&title.id)
+                .into_iter()
+                .flatten()
+                .filter(|file| want.files.contains(&file.id))
+                .cloned()
+                .collect();
+            out.push(WantedEntry {
+                title: title.clone(),
+                version_id: version.id,
+                version_name: version.name.clone(),
+                item,
+                files,
+                available: want.available,
+                release_date: want.date.map(|d| d.format("%Y-%m-%d").to_string()),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn wanted(&self, query: &WantedQuery, cutoff: bool) -> Result<Page<WantedEntry>> {
+        let paging = Paging::new(query.page, query.page_size)?;
+        let (titles, mut wants) = self.wants(&query.media_type, cutoff, query.monitored, None).await?;
         match query.sort_key.as_str() {
-            "title" => entries.sort_by(|a, b| a.title.sort_name.cmp(&b.title.sort_name)),
-            _ => entries.sort_by(|a, b| a.release_date.cmp(&b.release_date)),
+            "title" => wants.sort_by_key(|w| titles.get(w.title).map(|t| t.sort_name.as_str())),
+            _ => wants.sort_by_key(|w| w.date),
         }
         if !query.ascending {
-            entries.reverse();
+            wants.reverse();
         }
-        let total = entries.len() as u64;
-        let records = entries
-            .into_iter()
-            .skip(usize::try_from(paging.offset()).unwrap_or(usize::MAX))
-            .take(usize::try_from(paging.page_size()).unwrap_or(usize::MAX))
-            .collect();
+        let total = wants.len() as u64;
+        let from = usize::try_from(paging.offset()).unwrap_or(usize::MAX).min(wants.len());
+        let size = usize::try_from(paging.page_size()).unwrap_or(usize::MAX);
+        let to = from.saturating_add(size).min(wants.len());
+        let records = self.entries(&titles, wants.get(from..to).unwrap_or_default()).await?;
         Ok(paging.page_of(total, records))
     }
 
@@ -388,24 +529,6 @@ impl Pipeline {
     /// Titles or items whose files fall short of their profile's cutoff.
     pub async fn cutoff_unmet(&self, query: &WantedQuery) -> Result<Page<WantedEntry>> {
         self.wanted(query, true).await
-    }
-
-    /// Every wanted entry, for the search commands.
-    async fn all_wanted(&self, media_type: &str, cutoff: bool) -> Result<Vec<WantedEntry>> {
-        let query = WantedQuery {
-            page: 1,
-            page_size: 1000,
-            media_type: media_type.to_string(),
-            ..Default::default()
-        };
-        let first = self.wanted(&query, cutoff).await?;
-        let mut out = first.records;
-        let pages = first.total.div_ceil(1000);
-        for page in 2..=pages {
-            let next = WantedQuery { page, ..query.clone() };
-            out.extend(self.wanted(&next, cutoff).await?.records);
-        }
-        Ok(out)
     }
 
     /// Searches for every available wanted entry (upstream's `MissingMoviesSearch` and
@@ -428,7 +551,10 @@ impl Pipeline {
             .core()
             .service::<ReleaseSearch>()
             .ok_or_else(|| Error::Internal("the release search is not running".into()))?;
-        let entries = self.all_wanted(media_type, cutoff).await?;
+        let (found, mut wants) = self.wants(media_type, cutoff, true, titles).await?;
+        // The newest first.
+        wants.sort_by_key(|w| w.date);
+        wants.reverse();
         let source = if user_invoked {
             mediarr_releases::decision::DecisionSource::UserInvokedSearch
         } else {
@@ -436,27 +562,23 @@ impl Pipeline {
         };
         let mut requests: Vec<(String, SearchRequest)> = Vec::new();
         let mut grouped: std::collections::HashMap<(i64, i64, i64), usize> = std::collections::HashMap::new();
-        for entry in entries.iter().filter(|e| e.available) {
-            if titles.is_some_and(|t| !t.contains(&entry.title.id)) {
-                continue;
-            }
-            let item = entry.item.as_ref().map(|i| i.id);
-            let parent = entry.item.as_ref().and_then(|i| i.parent_id);
-            if let Some(parent) = parent
-                && let Some(index) = grouped.get(&(entry.title.id, entry.version_id, parent))
+        for want in wants.iter().filter(|w| w.available) {
+            let Some(title) = found.get(want.title) else { continue };
+            if let Some(parent) = want.parent
+                && let Some(index) = grouped.get(&(title.id, want.version_id, parent))
             {
-                requests[*index].1.item_ids.extend(item);
+                requests[*index].1.item_ids.extend(want.item);
                 continue;
             }
-            if let Some(parent) = parent {
-                grouped.insert((entry.title.id, entry.version_id, parent), requests.len());
+            if let Some(parent) = want.parent {
+                grouped.insert((title.id, want.version_id, parent), requests.len());
             }
             requests.push((
-                entry.title.name.clone(),
+                title.name.clone(),
                 SearchRequest {
-                    title_id: entry.title.id,
-                    version_id: Some(entry.version_id),
-                    item_ids: item.into_iter().collect(),
+                    title_id: title.id,
+                    version_id: Some(want.version_id),
+                    item_ids: want.item.into_iter().collect(),
                     protocol: None,
                 },
             ));
@@ -500,21 +622,53 @@ impl Pipeline {
             let day = d.date_naive();
             day >= start && day <= end
         };
+        // Dates are picked by their day in the database, a day wider on each side: one that
+        // is given with its time and zone can fall on another day.
+        let from = (start - Duration::days(1)).format("%Y-%m-%d").to_string();
+        let to = (end + Duration::days(2)).format("%Y-%m-%d").to_string();
+        let db = self.core().db();
+        let library = self.core().library();
         let mut out = Vec::new();
-        for descriptor in self.core().library().registry().descriptors() {
+        for descriptor in library.registry().descriptors() {
             if query.media_type.as_ref().is_some_and(|m| *m != descriptor.id)
                 || descriptor.calendar.is_empty()
             {
                 continue;
             }
-            let titles = self.core().library().all_titles(&descriptor.id).await?;
-            let ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
-            let files = self.core().files().of_titles(&ids).await?;
-            let item_level = descriptor.calendar.iter().any(|c| c.item_kind.is_some());
-            for title in &titles {
-                if !tags.is_empty() && !title.tags.iter().any(|t| tags.contains(t)) {
-                    continue;
+            let title_keys: Vec<&str> = descriptor
+                .calendar
+                .iter()
+                .filter(|c| c.item_kind.is_none())
+                .map(|c| c.key.as_str())
+                .collect();
+            let mut ids = rows::titles_dated(db, &descriptor.id, &title_keys, &from, &to).await?;
+            // The items with each kind of date, per title.
+            let mut dated = Vec::new();
+            let mut item_ids = Vec::new();
+            for date in &descriptor.calendar {
+                let Some(kind) = &date.item_kind else { continue };
+                let mut of_title: HashMap<i64, Vec<i64>> = HashMap::new();
+                for (item, title) in
+                    rows::items_dated(db, &descriptor.id, kind, &date.key, &from, &to).await?
+                {
+                    of_title.entry(title).or_default().push(item);
+                    item_ids.push(item);
+                    ids.push(title);
                 }
+                dated.push((date, of_title));
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            let mut titles = library.titles(&ids).await?;
+            titles.retain(|title| tags.is_empty() || title.tags.iter().any(|t| tags.contains(t)));
+            if titles.is_empty() {
+                continue;
+            }
+            let title_ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
+            let files = rows::holdings(db, &title_ids).await?;
+            let items = rows::items(db, &item_ids).await?;
+            let below = rows::below(db, &item_ids).await?;
+            for title in &titles {
                 let monitored = title.versions.iter().any(|v| v.monitored);
                 let title_files = files.get(&title.id);
                 let poster = crate::announce::images_of(&title.data)
@@ -547,17 +701,15 @@ impl Pipeline {
                         tags: title.tags.clone(),
                     });
                 }
-                if !item_level {
-                    continue;
-                }
-                let detail = self.core().library().get_title(title.id).await?;
-                for date in descriptor.calendar.iter().filter(|c| c.item_kind.is_some()) {
-                    for item in detail.items.iter().filter(|i| Some(&i.kind) == date.item_kind.as_ref()) {
+                for (date, of_title) in &dated {
+                    let ids = of_title.get(&title.id).into_iter().flatten();
+                    for item in ids.filter_map(|id| items.get(id)) {
                         let Some(when) = date_of(item.data.get(&date.key)) else { continue };
                         let item_monitored = !item.monitored_in.is_empty() && monitored;
                         if !in_range(when) || (!item_monitored && !query.unmonitored) {
                             continue;
                         }
+                        let below = below.get(&item.id).map(Vec::as_slice).unwrap_or_default();
                         out.push(CalendarEntry {
                             media_type: descriptor.id.clone(),
                             title_id: title.id,
@@ -573,14 +725,10 @@ impl Pipeline {
                                 .to_string(),
                             item: Some(item.clone()),
                             monitored: item_monitored,
-                            has_file: {
-                                let below = leaves_below(&detail.items, &[], item, 0, true);
-                                title_files.is_some_and(|f| {
-                                    f.iter().any(|f| {
-                                        f.item_ids.iter().any(|i| *i == item.id || below.contains(i))
-                                    })
-                                })
-                            },
+                            has_file: title_files.is_some_and(|f| {
+                                f.iter()
+                                    .any(|f| f.item_ids.iter().any(|i| *i == item.id || below.contains(i)))
+                            }),
                             overview: title.overview.clone(),
                             poster: poster.clone(),
                             tags: title.tags.clone(),
