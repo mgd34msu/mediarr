@@ -42,6 +42,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(history_download_id::HistoryDownloadId),
         Box::new(sigma_keys::SigmaKeys),
         Box::new(command_name_index::CommandNameIndex),
+        Box::new(mediarr_db::cleanup::AddressesInFailures),
     ]
 }
 
