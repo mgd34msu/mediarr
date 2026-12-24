@@ -170,7 +170,11 @@ fn pax_path(data: &[u8]) -> Option<String> {
     while !rest.is_empty() {
         let space = rest.iter().position(|b| *b == b' ')?;
         let length: usize = std::str::from_utf8(&rest[..space]).ok()?.parse().ok()?;
-        if length == 0 || length > rest.len() {
+        // The record is `rest[space + 1..length]`, so the stated length must reach past the
+        // space and must not run off the end. A record whose length is not greater than its
+        // own digit count (for example `1 \n`, where the length 1 is less than the space at
+        // index 1) would otherwise make the slice start after it ends and panic.
+        if length <= space || length > rest.len() {
             return path;
         }
         let record = &rest[space + 1..length];
