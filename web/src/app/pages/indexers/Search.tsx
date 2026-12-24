@@ -19,6 +19,7 @@ import {
   type SearchView,
   searchQuery,
 } from "@/lib/indexers";
+import type { SearchGrabOutcome } from "@/lib/api-types";
 import type { GrabResult } from "@/lib/shapes";
 import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
@@ -204,9 +205,50 @@ function sorted(list: ReleaseResource[], sort: Sort): ReleaseResource[] {
   }
 }
 
+const keyOf = (release: ReleaseResource) =>
+  `${release.indexerId}:${release.guid ?? release.title ?? ""}`;
+
+const NONE: ReadonlySet<string | number> = new Set();
+
 function Results({ view }: { view: SearchView }) {
   const results = useQuery(searchQuery(view));
   const [sort, setSort] = useState<Sort>("seeders");
+  // What is ticked belongs to the search it was ticked in.
+  const [ticked, setTicked] = useState({ view, keys: NONE });
+  const selected = ticked.view === view ? ticked.keys : NONE;
+  const grabAll = useAction(
+    ({ releases }: { view: SearchView; releases: ReleaseResource[] }) =>
+      apiPost<SearchGrabOutcome[]>("/search/grab/bulk", { releases }),
+    {
+      refresh: ["queue"],
+      done: (outcomes) => {
+        const sent = outcomes.filter((outcome) => outcome.grab).length;
+        return sent === 0
+          ? undefined
+          : tn(
+              "One release was sent to a download client",
+              "{count} releases were sent to a download client",
+              sent,
+            );
+      },
+      failed: t("The releases were not sent to a download client."),
+      // Only those that were not sent stay ticked, to be tried again. The server answers in
+      // the order it was asked in.
+      onDone: (outcomes, asked) =>
+        setTicked({
+          view: asked.view,
+          keys: new Set(
+            asked.releases
+              .filter((_, index) => !outcomes[index]?.grab)
+              .map(keyOf),
+          ),
+        }),
+    },
+  );
+  const notSent =
+    grabAll.variables?.view === view
+      ? (grabAll.data ?? []).filter((outcome) => outcome.error)
+      : [];
   if (results.isPending) return <Loading label={t("Searching the indexers")} />;
   if (results.isError)
     return (
@@ -221,6 +263,7 @@ function Results({ view }: { view: SearchView }) {
   const skipped = results.data.indexers.filter((outcome) => outcome.skipped);
   const asked = results.data.indexers.length - skipped.length;
   const rows = sorted(results.data.releases, sort);
+  const picked = rows.filter((release) => selected.has(keyOf(release)));
   const bothLinks = rows.some((release) => {
     const { file, magnet } = linksOf(release);
     return file !== undefined && magnet !== undefined;
@@ -249,7 +292,7 @@ function Results({ view }: { view: SearchView }) {
     {
       id: "indexer",
       header: t("Indexer"),
-      width: "8rem",
+      width: "7rem",
       cell: (release) => release.indexer,
     },
     {
@@ -287,13 +330,13 @@ function Results({ view }: { view: SearchView }) {
     {
       id: "flags",
       header: t("Flags"),
-      width: "8rem",
+      width: "7rem",
       cell: (release) => <Flags release={release} />,
     },
     {
       id: "categories",
       header: t("Categories"),
-      width: "7rem",
+      width: "6.25rem",
       cell: (release) => categoryNames(release),
       wideOnly: true,
     },
@@ -338,22 +381,56 @@ function Results({ view }: { view: SearchView }) {
           </ul>
         </Banner>
       ) : null}
+      {notSent.length > 0 ? (
+        <Banner
+          tone="danger"
+          title={tn(
+            "One release was not sent to a download client",
+            "{count} releases were not sent to a download client",
+            notSent.length,
+          )}
+        >
+          <ul>
+            {notSent.map((outcome, index) => (
+              <li key={index} className="wrap-anywhere">
+                {outcome.title}: {outcome.error}
+              </li>
+            ))}
+          </ul>
+        </Banner>
+      ) : null}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <p className="text-sm text-ink-muted" aria-live="polite">
           {tn("One release", "{count} releases", results.data.releases.length)}{" "}
           {tn("from one indexer", "from {count} indexers", asked)}
         </p>
-        <div className="w-48">
-          <SelectField
-            label={t("Sort by")}
-            value={sort}
-            onChange={(event) => setSort(event.target.value as Sort)}
-          >
-            <option value="seeders">{t("Seeders")}</option>
-            <option value="age">{t("Newest")}</option>
-            <option value="size">{t("Largest")}</option>
-            <option value="title">{t("Title")}</option>
-          </SelectField>
+        <div className="flex flex-wrap items-end gap-3">
+          {picked.length > 0 ? (
+            <Button
+              variant="primary"
+              icon="plus"
+              busy={grabAll.isPending}
+              onClick={() => grabAll.mutate({ view, releases: picked })}
+            >
+              {tn(
+                "Send the selected release to a download client",
+                "Send {count} selected releases to a download client",
+                picked.length,
+              )}
+            </Button>
+          ) : null}
+          <div className="w-48">
+            <SelectField
+              label={t("Sort by")}
+              value={sort}
+              onChange={(event) => setSort(event.target.value as Sort)}
+            >
+              <option value="seeders">{t("Seeders")}</option>
+              <option value="age">{t("Newest")}</option>
+              <option value="size">{t("Largest")}</option>
+              <option value="title">{t("Title")}</option>
+            </SelectField>
+          </div>
         </div>
       </div>
       {asked === 0 ? (
@@ -376,9 +453,13 @@ function Results({ view }: { view: SearchView }) {
           rowAt={(index) => rows[index]}
           resetKey={sort}
           actionsWidth={bothLinks ? "9.75rem" : "7rem"}
-          rowKey={(release) =>
-            `${release.indexerId}:${release.guid ?? release.title ?? ""}`
-          }
+          rowKey={keyOf}
+          selection={{
+            selected,
+            onChange: (keys) => setTicked({ view, keys }),
+            label: (release) =>
+              t("Select {title}", { title: release.title ?? "" }),
+          }}
           actions={(release) => (
             <span className="inline-flex items-center">
               <GrabButton release={release} />
