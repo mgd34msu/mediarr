@@ -460,7 +460,20 @@ impl DownloadClient for Sabnzbd {
             http.query(&[("apikey", &self.settings.api_key)])
         };
         let http = Multipart::new().file("name", file_name, "application/x-nzb", bytes).attach(http)?;
-        let body = self.call(http, Some("adding an NZB")).await?;
+        let body = match self.call(http, Some("adding an NZB")).await {
+            Ok(body) => body,
+            // SABnzbd can take the NZB and answer too late: then its queue has the job.
+            Err(error @ Error::Unreachable { .. }) => {
+                let name = file_name.strip_suffix(".nzb").unwrap_or(file_name);
+                let queue = self.queue().await.unwrap_or_default();
+                return queue
+                    .into_iter()
+                    .find(|job| job.title == name)
+                    .map(|job| job.download_id)
+                    .ok_or(error);
+            }
+            Err(error) => return Err(error),
+        };
         let ids = serde_json::from_str::<Value>(&body).ok().map(|v| list(&v["nzo_ids"])).unwrap_or_default();
         ids.into_iter()
             .next()
