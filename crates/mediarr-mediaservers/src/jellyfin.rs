@@ -2,7 +2,7 @@
 //! provider ids, the administrator's user data for watch status, sign-in by user name and
 //! password, Jellyfin's Quick Connect, and the media-updated notice as a scan of one folder.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -239,6 +239,73 @@ fn copies(entry: &Value) -> (bool, bool) {
     (!four_k || widths.iter().any(|w| *w < FOUR_K_WIDTH), four_k)
 }
 
+/// One episode of a series: its season, and its number there; its own id where the server
+/// does not number it.
+type Episode = (String, Option<i32>, String);
+
+/// The episodes an entry stands for. A file that holds two or more is one entry, which says
+/// the first and the last number.
+fn episodes_of(entry: &Value) -> Vec<Episode> {
+    let season = text(entry, "SeasonId").or_else(|| text(entry, "ParentIndexNumber")).unwrap_or_default();
+    match small(entry, "IndexNumber") {
+        Some(first) => {
+            let last = small(entry, "IndexNumberEnd")
+                .filter(|last| (first..first.saturating_add(100)).contains(last))
+                .unwrap_or(first);
+            (first..=last).map(|number| (season.clone(), Some(number), String::new())).collect()
+        }
+        None => vec![(season, None, text(entry, "Id").unwrap_or_default())],
+    }
+}
+
+/// The episodes of one season or series.
+#[derive(Debug, Default)]
+struct Tally {
+    there: BTreeSet<Episode>,
+    standard: BTreeSet<Episode>,
+    four_k: BTreeSet<Episode>,
+    played: BTreeSet<Episode>,
+}
+
+/// Counts the episodes of every season and series in `found` from the episodes themselves,
+/// which the server's own counts of entries do not say: how many there are, in which forms,
+/// and how many were played. `wide` says of the entries that have a copy in 4K whether they
+/// have another one too; the rest are not in 4K.
+fn count_episodes(found: &mut [SyncedItem], episodes: &[Value], wide: &HashMap<String, (bool, bool)>) {
+    let mut tallies: HashMap<String, Tally> = HashMap::new();
+    for entry in episodes {
+        // A missing episode is listed too when the server shows those.
+        if text(entry, "LocationType").as_deref() == Some("Virtual") {
+            continue;
+        }
+        let (standard, four_k) =
+            text(entry, "Id").and_then(|id| wide.get(&id).copied()).unwrap_or((true, false));
+        let played = entry["UserData"]["Played"].as_bool() == Some(true);
+        let numbers = episodes_of(entry);
+        for owner in [text(entry, "SeasonId"), text(entry, "SeriesId")].into_iter().flatten() {
+            let tally = tallies.entry(owner).or_default();
+            tally.there.extend(numbers.iter().cloned());
+            if standard {
+                tally.standard.extend(numbers.iter().cloned());
+            }
+            if four_k {
+                tally.four_k.extend(numbers.iter().cloned());
+            }
+            if played {
+                tally.played.extend(numbers.iter().cloned());
+            }
+        }
+    }
+    let count = |set: &BTreeSet<Episode>| i32::try_from(set.len()).unwrap_or(i32::MAX);
+    for item in found.iter_mut().filter(|i| matches!(i.kind, "season" | "show")) {
+        if let Some(tally) = tallies.get(&item.external_id) {
+            item.child_count = count(&tally.there);
+            item.viewed_child_count = count(&tally.played);
+            item.set_episodes(count(&tally.standard), count(&tally.four_k));
+        }
+    }
+}
+
 fn item(entry: &Value) -> Option<SyncedItem> {
     let (kind, parent) = match text(entry, "Type")?.as_str() {
         "Movie" => ("movie", None),
@@ -347,31 +414,33 @@ impl ServerApi for Jellyfin {
         let entries = self.paged(&format!("/Users/{admin}/Items"), &query).await?;
         let mut out: Vec<SyncedItem> = entries.iter().filter_map(item).collect();
         if kind == MediaServerLibraryKind::Show {
-            // Which episodes are in 4K the series and seasons do not say: ask for those alone.
-            // The rest are not.
+            let listed: Vec<(&str, String)> = vec![
+                ("ParentId", key.to_string()),
+                ("Recursive", "true".into()),
+                ("IncludeItemTypes", "Episode".into()),
+                ("EnableUserData", "true".into()),
+                ("EnableImages", "false".into()),
+            ];
+            let episodes = self.paged(&format!("/Users/{admin}/Items"), &listed).await?;
+            // Describing every episode's copies is much to ask for, so which are in 4K is
+            // asked for those alone.
             let wide: Vec<(&str, String)> = vec![
                 ("ParentId", key.to_string()),
                 ("Recursive", "true".into()),
                 ("IncludeItemTypes", "Episode".into()),
                 ("MinWidth", FOUR_K_WIDTH.to_string()),
-                ("Fields", "SeasonId,SeriesId,MediaSources".into()),
+                ("Fields", "MediaSources".into()),
             ];
-            let episodes = self.paged(&format!("/Users/{admin}/Items"), &wide).await?;
-            // Of each season and series: its episodes in 4K, and those there in 4K alone.
-            let mut in_4k: HashMap<String, (i32, i32)> = HashMap::new();
-            for episode in &episodes {
-                let alone = widths(episode).iter().all(|w| *w >= FOUR_K_WIDTH);
-                for id in [text(episode, "SeasonId"), text(episode, "SeriesId")].into_iter().flatten() {
-                    let slot = in_4k.entry(id).or_default();
-                    slot.0 += 1;
-                    slot.1 += i32::from(alone);
-                }
-            }
-            for found in out.iter_mut().filter(|i| matches!(i.kind, "season" | "show")) {
-                if let Some((four_k, alone)) = in_4k.get(&found.external_id) {
-                    found.set_episodes((found.child_count - alone).max(0), *four_k);
-                }
-            }
+            let wide: HashMap<String, (bool, bool)> = self
+                .paged(&format!("/Users/{admin}/Items"), &wide)
+                .await?
+                .iter()
+                .filter_map(|entry| {
+                    let standard = widths(entry).iter().any(|w| *w < FOUR_K_WIDTH);
+                    Some((text(entry, "Id")?, (standard, true)))
+                })
+                .collect();
+            count_episodes(&mut out, &episodes, &wide);
         }
         Ok(out)
     }
@@ -421,7 +490,8 @@ impl ServerApi for Jellyfin {
                 ("EnableUserData", "true".into()),
             ];
             let played = self.paged(&format!("/Users/{}/Items", account.external_id), &query).await?;
-            let mut by_top: std::collections::BTreeMap<String, UserWatch> = std::collections::BTreeMap::new();
+            let mut by_top: BTreeMap<String, UserWatch> = BTreeMap::new();
+            let mut seen: BTreeMap<String, BTreeSet<Episode>> = BTreeMap::new();
             for entry in &played {
                 let (top, episode) = match text(entry, "Type").as_deref() {
                     Some("Movie") => (text(entry, "Id"), false),
@@ -432,12 +502,14 @@ impl ServerApi for Jellyfin {
                 let data = &entry["UserData"];
                 let slot = by_top.entry(top.clone()).or_insert_with(|| UserWatch {
                     account_id: account.external_id.clone(),
-                    item_external_id: top,
+                    item_external_id: top.clone(),
                     ..UserWatch::default()
                 });
                 slot.plays += small(data, "PlayCount").unwrap_or(1).max(1);
                 if episode {
-                    slot.watched_children += 1;
+                    let episodes = seen.entry(top).or_default();
+                    episodes.extend(episodes_of(entry));
+                    slot.watched_children = i32::try_from(episodes.len()).unwrap_or(i32::MAX);
                 }
                 let last = time(data, "LastPlayedDate");
                 if last > slot.last_played_at {
