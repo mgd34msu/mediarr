@@ -93,10 +93,42 @@ fn is_passed_over(kind: ReleaseKind, relative: &str) -> bool {
     name.starts_with('.') || is_extra_video(kind, name) || parts.iter().any(|folder| !enter(folder))
 }
 
-/// The name of the folder a file lies in; `None` when that is the folder of the version.
+/// The folder of one disc of an album, such as `CD1`, `Disc 2` or `Stone Garden (Disk 02)`:
+/// what comes before the number, without the word for the disc (upstream Lidarr's
+/// `MultiDiscMarkers`).
+static DISC_FOLDER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:(.*[\W_]))?(?:dis[ck]|cd)[\W_]*\d{1,3}(?:\D.*)?$").ok());
+
+/// For a folder that holds one disc of an album, the name of the album in it; empty when it is
+/// named for the disc alone. `None` for any other folder.
+pub(crate) fn album_of_disc_folder(name: &str) -> Option<String> {
+    let found = DISC_FOLDER.as_ref()?.captures(name)?;
+    let album = found.get(1).map(|m| m.as_str()).unwrap_or_default();
+    Some(album.trim_end_matches(|c: char| !c.is_alphanumeric() && c != ')' && c != ']').to_string())
+}
+
+/// The folder whose name says what a file is of: the one it lies in, or the one above it when
+/// that one is named for a disc alone. `None` when that is the folder of the version.
 fn naming_folder(version: &Version, file: &Path) -> Option<String> {
-    let folder = file.parent().filter(|folder| *folder != Path::new(&version.path))?;
-    folder.file_name().map(|name| name.to_string_lossy().into_owned())
+    let top = Path::new(&version.path);
+    let name = |folder: &Path| folder.file_name().map(|n| n.to_string_lossy().into_owned());
+    let folder = file.parent().filter(|folder| *folder != top)?;
+    let own = name(folder)?;
+    if album_of_disc_folder(&own).is_none_or(|album| !album.is_empty()) {
+        return Some(own);
+    }
+    folder.parent().filter(|folder| *folder != top).and_then(name)
+}
+
+/// Where a file would lie if the discs of an album did not have folders of their own, so that
+/// the files of all its discs are told apart together.
+fn beside_other_discs(file: &Path) -> PathBuf {
+    let together = || {
+        let folder = file.parent()?;
+        let album = album_of_disc_folder(&folder.file_name()?.to_string_lossy())?;
+        Some(folder.parent()?.join(album).join(file.file_name()?))
+    };
+    together().unwrap_or_else(|| file.to_path_buf())
 }
 
 /// Letters and digits in lower case, so that names can be looked for in each other.
@@ -526,8 +558,8 @@ impl Pipeline {
     }
 
     /// What the files of a version's folder that are not recorded hold, for a media type that
-    /// tells its files apart in groups: the files of each folder, together. With each file goes
-    /// what was read of it, unless it cannot be read.
+    /// tells its files apart in groups: the files of each folder, together, and those of all
+    /// discs of an album. With each file goes what was read of it, unless it cannot be read.
     async fn identify_existing(
         &self,
         detail: &TitleDetail,
@@ -539,7 +571,7 @@ impl Pipeline {
         let Ok(handler) = self.handler(&detail.title.media_type) else { return out };
         let entries = paths
             .iter()
-            .map(|path| (detail.title.id, Some(version.id), path.clone(), path.clone()))
+            .map(|path| (detail.title.id, Some(version.id), beside_other_discs(path), path.clone()))
             .collect();
         for (_, members) in groups(entries) {
             let mut locals = Vec::new();
