@@ -1434,7 +1434,9 @@ impl Subtitles {
         let now = Utc::now();
         let mut files: Vec<i64> = Vec::new();
         for row in rows {
-            if files.contains(&row.media_file_id) {
+            // The rows are in the order of their files, and a large library has hundreds of
+            // thousands of them.
+            if files.last() == Some(&row.media_file_id) {
                 continue;
             }
             if settings.adaptive_searching
