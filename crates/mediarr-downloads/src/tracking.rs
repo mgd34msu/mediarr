@@ -38,6 +38,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::events::Action;
+use mediarr_core::history::HistoryRecord;
 use mediarr_core::paging::{Page, Paging};
 use mediarr_db::sea_orm::ActiveModelTrait;
 use mediarr_db::sea_orm::ActiveValue::Set;
@@ -1626,36 +1627,8 @@ impl Downloads {
         tracked.state = TrackedState::Failed;
         tracked.reset();
         tracked.fail("Download failed", vec![message.to_string()]);
-        if let Some(release) = &grab.release {
-            let hash = (tracked.protocol == Protocol::Torrent).then(|| tracked.item.download_id.clone());
-            let block = Block {
-                release,
-                media_type: grab.media_type.as_deref(),
-                title_id: grab.title_id,
-                version_id: grab.version_id,
-                item_ids: &grab.item_ids,
-                message,
-                info_hash: hash.as_deref().filter(|h| h.len() == 40).or(release.info_hash.as_deref()),
-                download_client: Some(&tracked.client_name),
-            };
-            match self.inner.blocklist.add(block).await {
-                Ok(id) => {
-                    self.inner.events.publish(
-                        "blocklist",
-                        Action::Created,
-                        Some(id),
-                        &serde_json::Value::Null,
-                    );
-                }
-                Err(error) => tracing::warn!(%error, "a failed release could not be blocklisted"),
-            }
-        }
-        self.inner.events.publish(
-            "downloadFailed",
-            Action::Created,
-            Some(grab.id),
-            &serde_json::json!({ "grabId": grab.id, "titleId": grab.title_id, "message": message }),
-        );
+        let hash = (tracked.protocol == Protocol::Torrent).then_some(tracked.item.download_id.as_str());
+        self.note_failed(grab, message, hash, &tracked.client_name).await;
         tracing::info!(download = %tracked.item.title, client = %tracked.client_name, message, "a download failed");
         if may_remove
             && stored.row.remove_failed_downloads
@@ -1677,6 +1650,40 @@ impl Downloads {
             );
             self.redownload(grab, tracked).await;
         }
+    }
+
+    /// Blocklists the release of a failed download, whose id is `hash` when it is a torrent, and
+    /// tells of the failure.
+    async fn note_failed(&self, grab: &GrabInfo, message: &str, hash: Option<&str>, client_name: &str) {
+        if let Some(release) = &grab.release {
+            let block = Block {
+                release,
+                media_type: grab.media_type.as_deref(),
+                title_id: grab.title_id,
+                version_id: grab.version_id,
+                item_ids: &grab.item_ids,
+                message,
+                info_hash: hash.filter(|h| h.len() == 40).or(release.info_hash.as_deref()),
+                download_client: Some(client_name),
+            };
+            match self.inner.blocklist.add(block).await {
+                Ok(id) => {
+                    self.inner.events.publish(
+                        "blocklist",
+                        Action::Created,
+                        Some(id),
+                        &serde_json::Value::Null,
+                    );
+                }
+                Err(error) => tracing::warn!(%error, "a failed release could not be blocklisted"),
+            }
+        }
+        self.inner.events.publish(
+            "downloadFailed",
+            Action::Created,
+            Some(grab.id),
+            &serde_json::json!({ "grabId": grab.id, "titleId": grab.title_id, "message": message }),
+        );
     }
 
     /// Whether the settings have another release searched for in place of a failed one.
@@ -2048,6 +2055,52 @@ impl Downloads {
                 }
             }
         }
+    }
+
+    /// Treats a download that has left the queue as failed, by the record of its grab in the
+    /// history: the release is blocklisted, and another one is searched for when the settings
+    /// say so. Its client is left alone, and so are the files imported from it. False when it is
+    /// not known what was grabbed.
+    pub async fn fail_grabbed(&self, record: &HistoryRecord) -> Result<bool> {
+        self.inner.events.allow_change()?;
+        let mut failed: Vec<(GrabInfo, grab::Model)> = Vec::new();
+        for row in self.grabs_recorded(record).await? {
+            // One whose client no longer lists it still counts as on its way, and no release
+            // would be found better than it.
+            if row.finished_at.is_none() {
+                let now = mediarr_db::now();
+                let update = grab::ActiveModel {
+                    id: Set(row.id),
+                    state: Set(TrackedState::Failed.as_str().into()),
+                    updated_at: Set(now),
+                    finished_at: Set(Some(now)),
+                    ..Default::default()
+                };
+                update.update(self.inner.db.conn()).await?;
+            }
+            let grab = GrabInfo::of(&row);
+            match failed.iter_mut().find(|(known, _)| known.version_id == grab.version_id) {
+                Some((known, _)) => {
+                    known.item_ids.extend(grab.item_ids);
+                    known.item_ids.sort_unstable();
+                    known.item_ids.dedup();
+                }
+                None => failed.push((grab, row)),
+            }
+        }
+        let known = !failed.is_empty();
+        for (grab, row) in failed {
+            let message = "Marked as failed by a person";
+            let hash = row.download_id.as_deref().filter(|_| row.protocol == Protocol::Torrent.as_str());
+            self.note_failed(&grab, message, hash, &row.client_name).await;
+            tracing::info!(download = %row.source_title, client = %row.client_name, message, "a download failed");
+            if self.redownloads(&grab) {
+                self.inner.tracker.lock().await.searches.push(grab);
+            }
+        }
+        // The search can take minutes, which the person does not wait for.
+        self.process_soon().await;
+        Ok(known)
     }
 
     /// The grab a queue entry came from, when Mediarr grabbed it. Also known of an entry that
