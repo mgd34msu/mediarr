@@ -421,6 +421,25 @@ impl Transmission {
         })
     }
 
+    /// The scope a torrent of `category` belongs to, going by its folder. Several media types
+    /// can share a category and keep folders of their own; one without a folder takes any.
+    /// None when the torrent lies in none of them.
+    fn scope_in_folder(&self, category: &str, torrent: &Torrent, dirs: &[(String, String)]) -> Option<&str> {
+        self.settings
+            .category
+            .iter()
+            .filter(|(_, value)| value.eq_ignore_ascii_case(category))
+            .filter_map(|(scope, _)| match dirs.iter().find(|(s, _)| s == scope) {
+                Some((_, dir)) => {
+                    paths::contains(dir, &torrent.download_dir).then_some((dir.len(), scope.as_str()))
+                }
+                None => Some((0, scope.as_str())),
+            })
+            // The folder closest to the torrent, when one lies in another.
+            .min_by_key(|(length, _)| std::cmp::Reverse(*length))
+            .map(|(_, scope)| scope)
+    }
+
     /// Whether a torrent is Mediarr's, and if so the category it is filed under.
     fn owner(&self, torrent: &Torrent, labels: bool, dirs: &[(String, String)]) -> Option<Option<String>> {
         let categories = self.settings.category.set_values();
@@ -436,13 +455,7 @@ impl Transmission {
             let Some(category) = found else {
                 return (torrent.labels.is_empty() && self.without_category(torrent, dirs)).then_some(None);
             };
-            matched_scope = self.settings.category.scope_of(category).map(str::to_string);
-            if let Some(scope) = &matched_scope
-                && let Some((_, dir)) = dirs.iter().find(|(s, _)| s == scope)
-                && !paths::contains(dir, &torrent.download_dir)
-            {
-                return None;
-            }
+            self.scope_in_folder(category, torrent, dirs)?;
             return Some(Some(category.to_string()));
         }
         if !dirs.is_empty() {
@@ -665,12 +678,16 @@ impl DownloadClient for Transmission {
                 self.name()
             )));
         }
-        let scope =
-            item.category.as_deref().and_then(|c| self.settings.category.scope_of(c)).map(str::to_string);
-        let Some(scope) = scope else { return Ok(()) };
-        let imported = self.settings.imported_category.text(Some(&scope));
-        let category = self.settings.category.text(Some(&scope));
-        if imported.is_empty() || imported == category {
+        let Some(category) = item.category.as_deref() else { return Ok(()) };
+        let Some(first) = self.settings.category.scope_of(category) else { return Ok(()) };
+        // Media types that share a category can have different ones to move to.
+        let none_to_move = self
+            .settings
+            .category
+            .iter()
+            .filter(|(_, value)| value.eq_ignore_ascii_case(category))
+            .all(|(scope, _)| self.settings.imported_category.text(Some(scope)).is_empty());
+        if none_to_move {
             return Ok(());
         }
         let hash = item.download_id.to_lowercase();
@@ -678,6 +695,13 @@ impl DownloadClient for Transmission {
             tracing::warn!(client = %self.context.name(), %hash, "the torrent to mark as imported was not found");
             return Ok(());
         };
+        let dirs = self.download_dirs(true, "");
+        let scope = self.scope_in_folder(category, &torrent, &dirs).unwrap_or(first);
+        let imported = self.settings.imported_category.text(Some(scope));
+        let category = self.settings.category.text(Some(scope));
+        if imported.is_empty() || imported == category {
+            return Ok(());
+        }
         let mut labels: Vec<String> = torrent
             .labels
             .into_iter()
