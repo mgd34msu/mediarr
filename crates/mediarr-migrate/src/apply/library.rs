@@ -14,7 +14,9 @@ use mediarr_core::media::library::{
 };
 use mediarr_core::media_info::MediaInfo;
 use mediarr_core::{Error, Result};
+use mediarr_indexers::model::IndexerFlag;
 use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::indexer_flags;
 use mediarr_releases::language::Language;
 use mediarr_releases::quality::{self, Revision, StoredQuality};
 use serde_json::{Map, Value, json};
@@ -595,6 +597,22 @@ fn languages(record: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The flags its indexer gave the release of a file, by name; `None` when the install does not
+/// say. Those Mediarr's own indexers know have the names Mediarr gives them, the others those
+/// custom formats use.
+fn flags(kind: ReleaseKind, record: &Value) -> Option<Vec<String>> {
+    let bits = v::i(record, "indexerFlags")?;
+    let named = indexer_flags(kind).into_iter().filter(|(bit, _)| bits & i64::from(*bit) != 0);
+    Some(
+        named
+            .map(|(_, name)| {
+                let plain = name.strip_prefix("G_").unwrap_or(name);
+                IndexerFlag::by_name(plain).map_or(plain, |flag| flag.name()).to_string()
+            })
+            .collect(),
+    )
+}
+
 /// The quality of a file as Mediarr stores it, with its name.
 fn file_quality(kind: ReleaseKind, record: &Value) -> (Value, String) {
     let id = quality_id(record).unwrap_or(0);
@@ -1170,6 +1188,10 @@ async fn adopt_files(
             .get(&numeric)
             .map(|sources| sources.iter().filter_map(|s| item_of.get(s).copied()).collect())
             .unwrap_or_default();
+        let existing = ctx
+            .mapped(src, "mediaFile", &file_id)
+            .and_then(|id| present.iter().find(|f| f.id == id))
+            .or_else(|| present.iter().find(|f| f.relative_path == relative_path));
         let (quality, quality_name) = file_quality(lib.kind, file);
         let new = NewMediaFile {
             title_id: detail.title.id,
@@ -1187,12 +1209,10 @@ async fn adopt_files(
             edition: v::s(file, "edition").filter(|e| !e.is_empty()),
             scene_name: v::s(file, "sceneName").filter(|s| !s.is_empty()),
             original_path: v::s(file, "originalFilePath").filter(|s| !s.is_empty()),
-            indexer_flags: Vec::new(),
+            indexer_flags: flags(lib.kind, file)
+                .or_else(|| existing.map(|f| f.indexer_flags.clone()))
+                .unwrap_or_default(),
         };
-        let existing = ctx
-            .mapped(src, "mediaFile", &file_id)
-            .and_then(|id| present.iter().find(|f| f.id == id))
-            .or_else(|| present.iter().find(|f| f.relative_path == relative_path));
         let outcome = match existing {
             Some(found) => ctx.core.files().update(found.id, new).await.map(|f| (f, false)),
             None => ctx.core.files().add(new).await.map(|f| (f, true)),
