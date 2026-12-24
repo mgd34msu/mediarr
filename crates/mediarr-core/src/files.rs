@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use chrono::{DateTime, Utc};
 use mediarr_db::Db;
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -361,21 +361,29 @@ impl MediaFiles {
     pub async fn stats(&self, title_ids: &[i64]) -> Result<HashMap<i64, TitleStats>> {
         let mut out: HashMap<i64, TitleStats> = HashMap::new();
         for chunk in title_ids.chunks(500) {
-            for row in media_file::Entity::find()
+            // Only what is counted: the media information of a file is long, and the page of a
+            // media type asks for all its titles.
+            let rows: Vec<(i64, i64, serde_json::Value, i64, Option<String>)> = media_file::Entity::find()
+                .select_only()
+                .column(media_file::Column::TitleId)
+                .column(media_file::Column::VersionId)
+                .column(media_file::Column::ItemIds)
+                .column(media_file::Column::Size)
+                .column(media_file::Column::ReleaseGroup)
                 .filter(media_file::Column::TitleId.is_in(chunk.iter().copied()))
+                .into_tuple()
                 .all(self.db.conn())
-                .await?
-            {
-                let stats = out
-                    .entry(row.title_id)
-                    .or_insert_with(|| TitleStats { title_id: row.title_id, ..Default::default() });
+                .await?;
+            for (title_id, version_id, item_ids, size, release_group) in rows {
+                let stats =
+                    out.entry(title_id).or_insert_with(|| TitleStats { title_id, ..Default::default() });
                 stats.file_count += 1;
-                stats.size_on_disk += row.size;
-                if !stats.versions_with_files.contains(&row.version_id) {
-                    stats.versions_with_files.push(row.version_id);
+                stats.size_on_disk += size;
+                if !stats.versions_with_files.contains(&version_id) {
+                    stats.versions_with_files.push(version_id);
                 }
-                stats.items_with_files.entry(row.version_id).or_default().extend(ids(&row.item_ids));
-                if let Some(group) = row.release_group.filter(|g| !stats.release_groups.contains(g)) {
+                stats.items_with_files.entry(version_id).or_default().extend(ids(&item_ids));
+                if let Some(group) = release_group.filter(|g| !stats.release_groups.contains(g)) {
                     stats.release_groups.push(group);
                 }
             }
