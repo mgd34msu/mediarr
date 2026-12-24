@@ -447,10 +447,10 @@ pub fn parse_dotnet_exact(input: &str, format: &str, now: DateTime<Utc>) -> Opti
                 let hh = take_digits(&s, &mut pos, if n == 1 { 1 } else { 2 }, 2)? as i32;
                 let mut mm = 0;
                 if n >= 3 {
-                    if s.get(pos) != Some(&':') {
-                        return None;
+                    // Both `+02:00` and the `+0200` of RSS feeds.
+                    if s.get(pos) == Some(&':') {
+                        pos += 1;
                     }
-                    pos += 1;
                     mm = take_digits(&s, &mut pos, 2, 2)? as i32;
                 }
                 offset = Some(sign * (hh * 3600 + mm * 60));
