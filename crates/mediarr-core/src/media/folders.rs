@@ -47,6 +47,28 @@ enum For {
     New,
 }
 
+/// Why a version cannot have a folder now.
+#[derive(Debug)]
+enum Taken {
+    /// These versions are in the way; none by name when it is a title that is being added.
+    By(Vec<FolderOfVersion>),
+    /// The version itself is being moved already, to this folder.
+    Moving(FolderOfVersion),
+}
+
+impl Taken {
+    /// The refusal of `path` for a version of the title `title_id`.
+    fn refusal(&self, path: &str, title_id: i64) -> Error {
+        match self {
+            Taken::By(others) => refusal(path, others, title_id),
+            Taken::Moving(version) => Error::conflict(format!(
+                "the version \"{}\" of {} is being moved to {} at the moment",
+                version.version, version.title, version.path
+            )),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Promise {
     number: u64,
@@ -77,13 +99,26 @@ impl Promises {
         self.recording.read().await
     }
 
-    /// Promises `path`, unless it is in the way of another promise, which is then returned.
-    async fn make(&self, path: &str, whose: For) -> std::result::Result<Promised, For> {
+    /// Promises `path`, unless the version already has a promise or the path is in the way of
+    /// another promise.
+    async fn make(&self, path: &str, whose: For) -> std::result::Result<Promised, Taken> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let _nobody_records = self.recording.write().await;
         let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
+        // Whatever the folder: of two moves of one version, each would take a part of its files.
+        if let For::Version(version) = &whose
+            && let Some(moving) = all.iter().find_map(|p| match &p.whose {
+                For::Version(other) if other.version_id == version.version_id => Some(other),
+                _ => None,
+            })
+        {
+            return Err(Taken::Moving(moving.clone()));
+        }
         if let Some(other) = all.iter().find(|p| related_as_written(&p.path, path)) {
-            return Err(other.whose.clone());
+            return Err(Taken::By(match &other.whose {
+                For::Version(version) => vec![version.clone()],
+                For::New => Vec::new(),
+            }));
         }
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         all.push(Promise { number, path: path.to_string(), whose });
@@ -337,7 +372,11 @@ impl Library {
     /// `root_folder_id` and `folder` are what [`Library::update_version`] would be given, and
     /// the same rules apply. The folder must also not be the folder of another version, lie
     /// inside one or contain one, whether that version is there already or is being moved there
-    /// at the moment. The refusal names the title that is in the way.
+    /// at the moment. The refusal names the title that is in the way. While the folder is kept,
+    /// the version is promised no other: a second move of it is refused, wherever it goes.
+    ///
+    /// Look up where the files are only after this has answered: another move of the version
+    /// may have ended just before.
     ///
     /// Nothing is changed, in the library or on disk, and nothing is said about whether the disk
     /// is there (see [`RootFolders::refusal`](crate::root_folders::RootFolders::refusal)).
@@ -349,12 +388,13 @@ impl Library {
     ) -> Result<HeldFolder> {
         let (title, version) = self.title_and_version(version_id).await?;
         let (root, path) = self.placed(&title, &version, root_folder_id, folder).await?;
-        self.hold(&title, &version, root, &path).await?.map_err(|others| refusal(&path, &others, title.id))
+        self.hold(&title, &version, root, &path).await?.map_err(|taken| taken.refusal(&path, title.id))
     }
 
     /// As [`Library::hold_folder`], for a version that may step aside for another version of its
     /// own title: when only those are in the way, the folder is called `<folder> (<name of the
-    /// version>)`. So [`HeldFolder::path`] is where the files go, not what was asked for.
+    /// version>)`. So [`HeldFolder::path`] is where the files go, not what was asked for. It
+    /// does not step aside for itself: a second move of the version is refused here as well.
     pub async fn hold_folder_apart(
         &self,
         version_id: i64,
@@ -363,20 +403,23 @@ impl Library {
     ) -> Result<HeldFolder> {
         let (title, version) = self.title_and_version(version_id).await?;
         let (root, path) = self.placed(&title, &version, root_folder_id, folder).await?;
-        let others = match self.hold(&title, &version, root, &path).await? {
+        let taken = match self.hold(&title, &version, root, &path).await? {
             Ok(held) => return Ok(held),
-            Err(others) => others,
+            Err(taken) => taken,
+        };
+        let own_title = match &taken {
+            Taken::By(others) => !others.is_empty() && others.iter().all(|other| other.title_id == title.id),
+            Taken::Moving(_) => false,
         };
         let asked = Path::new(&path);
-        let (Some(parent), Some(name)) = (asked.parent().and_then(Path::to_str), asked.file_name()) else {
-            return Err(refusal(&path, &others, title.id));
+        let (true, Some(parent), Some(name)) =
+            (own_title, asked.parent().and_then(Path::to_str), asked.file_name())
+        else {
+            return Err(taken.refusal(&path, title.id));
         };
-        if others.is_empty() || others.iter().any(|other| other.title_id != title.id) {
-            return Err(refusal(&path, &others, title.id));
-        }
         let name = with_addition(&name.to_string_lossy(), &clean_folder_name(&version.name));
         let apart = join(parent, &name);
-        self.hold(&title, &version, root, &apart).await?.map_err(|others| refusal(&apart, &others, title.id))
+        self.hold(&title, &version, root, &apart).await?.map_err(|taken| taken.refusal(&apart, title.id))
     }
 
     async fn title_and_version(&self, version_id: i64) -> Result<(title::Model, title_version::Model)> {
@@ -397,15 +440,14 @@ impl Library {
         place(self.db.conn(), title, version, root_folder_id, folder.as_deref()).await
     }
 
-    /// Keeps `path` for the version, or says who is in the way; nobody by name when that is a
-    /// title that is being added.
+    /// Keeps `path` for the version, or says why it cannot have it.
     async fn hold(
         &self,
         title: &title::Model,
         version: &title_version::Model,
         root_folder_id: i64,
         path: &str,
-    ) -> Result<std::result::Result<HeldFolder, Vec<FolderOfVersion>>> {
+    ) -> Result<std::result::Result<HeldFolder, Taken>> {
         let whose = For::Version(FolderOfVersion {
             title_id: title.id,
             title: with_year(title),
@@ -418,12 +460,11 @@ impl Library {
         // one sees the other, either here or in the database.
         let promised = match self.promises.make(path, whose).await {
             Ok(promised) => promised,
-            Err(For::Version(other)) => return Ok(Err(vec![other])),
-            Err(For::New) => return Ok(Err(Vec::new())),
+            Err(taken) => return Ok(Err(taken)),
         };
         let others = self.folders_related(Path::new(path), |_, id| id == version.id).await?;
         if !others.is_empty() {
-            return Ok(Err(others));
+            return Ok(Err(Taken::By(others)));
         }
         Ok(Ok(HeldFolder { path: path.to_string(), root_folder_id, _promised: promised }))
     }
