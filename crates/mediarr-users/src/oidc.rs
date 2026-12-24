@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use aws_lc_rs::signature::{self as sig, RsaPublicKeyComponents, UnparsedPublicKey};
 use data_encoding::BASE64URL_NOPAD;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
-use mediarr_http::{HttpClient, Request};
+use mediarr_http::{HttpClient, ReadAllowlist, Request};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -142,10 +142,29 @@ pub fn return_path(value: &str) -> String {
     if fine { value.to_string() } else { "/".to_string() }
 }
 
+/// A client scoped to the host a provider URL names. In safe mode only that host is contacted,
+/// and only for the GETs that read its metadata, keys and profile and the POST that exchanges
+/// the code. The token, key and profile endpoints may sit on different hosts, so each call
+/// makes its own; outside safe mode the client is an ordinary one.
+fn service_client(http: &HttpClient, url: &str) -> std::result::Result<HttpClient, String> {
+    let origin = url::Url::parse(url)
+        .ok()
+        .map(|u| u.origin().ascii_serialization())
+        .filter(|origin| origin != "null")
+        .ok_or_else(|| format!("{url} is not a usable address"))?;
+    http.for_service(
+        "single sign-on",
+        &origin,
+        ReadAllowlist::builder("single sign-on").get("read", ".*").post_auth("sign in", ".*").build(),
+    )
+    .map_err(|e| e.to_string())
+}
+
 async fn get_json(http: &HttpClient, url: &str, bearer: Option<&str>) -> std::result::Result<Value, String> {
     if !https_url(url) {
         return Err(format!("{url} is not an https:// address"));
     }
+    let http = service_client(http, url)?;
     let mut request = Request::get(url)
         .and_then(|r| r.header("Accept", "application/json"))
         .map_err(|e| e.to_string())?
@@ -611,7 +630,8 @@ impl Users {
         if let Some(authorization) = &authorization {
             request = request.header("Authorization", authorization).map_err(failed)?;
         }
-        let response = self.core().http().execute(request).await.map_err(|e| {
+        let client = service_client(self.core().http(), endpoint).map_err(Error::Unavailable)?;
+        let response = client.execute(request).await.map_err(|e| {
             Error::Unavailable(format!("the provider's token endpoint could not be reached: {e}"))
         })?;
         let status = response.status();
