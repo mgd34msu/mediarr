@@ -45,13 +45,13 @@ pub fn kind() -> ClientKind {
     }
 }
 
-/// The reads: the token handshake and the list of torrents. The settings are read with an
-/// `action` the guard cannot tell apart from the actions that change things on the same
-/// address, so they are not read in safe mode.
+/// The reads: the token handshake, the list of torrents and the settings. Every other `action`
+/// on the same address changes something.
 fn allowlist() -> mediarr_http::ReadAllowlist {
     mediarr_http::ReadAllowlist::builder("utorrent")
         .get("token", r"(?:/[A-Za-z0-9._~-]+)*/gui/token\.html")
         .get_with_query("list", r"(?:/[A-Za-z0-9._~-]+)*/gui/", "list", &["1"], &["token", "cid"])
+        .get_with_query("settings", r"(?:/[A-Za-z0-9._~-]+)*/gui/", "action", &["getsettings"], &["token"])
         .build()
 }
 

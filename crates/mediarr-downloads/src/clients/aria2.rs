@@ -39,11 +39,22 @@ pub fn kind() -> ClientKind {
     }
 }
 
-/// Aria2 is read through XML-RPC: every call is a POST whose method is named inside an XML
-/// body, which no rule of the outbound guard can tell apart from a change. In safe mode
-/// nothing is sent to it.
+/// The reads: the version, the settings and the three lists of downloads.
 fn allowlist() -> mediarr_http::ReadAllowlist {
-    mediarr_http::ReadAllowlist::builder("aria2").build()
+    mediarr_http::ReadAllowlist::builder("aria2")
+        .post_xml_rpc(
+            "xmlrpc",
+            ".*",
+            &[
+                "aria2.getVersion",
+                "aria2.getGlobalOption",
+                "aria2.tellActive",
+                "aria2.tellWaiting",
+                "aria2.tellStopped",
+            ],
+            Vec::new(),
+        )
+        .build()
 }
 
 /// The address of Aria2's XML-RPC interface.

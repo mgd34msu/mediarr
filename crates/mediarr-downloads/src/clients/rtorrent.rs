@@ -45,11 +45,22 @@ pub fn kind() -> ClientKind {
     }
 }
 
-/// rTorrent is read through XML-RPC: every call is a POST whose method is named inside an
-/// XML body, which no rule of the outbound guard can tell apart from a change. In safe mode
-/// nothing is sent to it.
+/// The reads. rTorrent runs the parameters of `d.multicall2` as commands, so that one is known
+/// by the whole call.
 fn allowlist() -> mediarr_http::ReadAllowlist {
-    mediarr_http::ReadAllowlist::builder("rtorrent").build()
+    mediarr_http::ReadAllowlist::builder("rtorrent")
+        .post_xml_rpc(
+            "xmlrpc",
+            ".*",
+            &["system.client_version", "directory.default"],
+            vec![xmlrpc::call("d.multicall2", &list_params())],
+        )
+        .build()
+}
+
+/// What the list of torrents is asked for with.
+fn list_params() -> Vec<XmlValue> {
+    ["", ""].into_iter().chain(FIELDS).map(XmlValue::str).collect()
 }
 
 fn settings_fields(scopes: &[Scope]) -> Vec<Field> {
@@ -303,9 +314,7 @@ impl RTorrent {
     }
 
     async fn torrents(&self) -> Result<Vec<Torrent>> {
-        let mut params = vec![XmlValue::str(""), XmlValue::str("")];
-        params.extend(FIELDS.iter().map(|f| XmlValue::str(*f)));
-        let answer = self.call("d.multicall2", &params, None).await?;
+        let answer = self.call("d.multicall2", &list_params(), None).await?;
         Ok(answer.as_array().map(|rows| rows.iter().filter_map(Torrent::read).collect()).unwrap_or_default())
     }
 

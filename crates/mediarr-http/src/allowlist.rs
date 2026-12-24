@@ -37,6 +37,14 @@ enum Matcher {
         /// The only keys the top-level object may have.
         envelope: &'static [&'static str],
     },
+    /// POST of one XML-RPC call. Only the way this application writes such a call is known.
+    PostXmlRpc {
+        path: Regex,
+        /// Methods that are reads whatever is given to them.
+        methods: &'static [&'static str],
+        /// Whole calls of methods that carry out what is given to them.
+        calls: Vec<String>,
+    },
     /// POST of a login request.
     PostAuth { path: Regex },
 }
@@ -80,6 +88,19 @@ pub struct Allowed {
 fn anchored(pattern: &str) -> Regex {
     Regex::new(&format!("(?i)^(?:{pattern})$"))
         .unwrap_or_else(|e| panic!("invalid allowlist pattern {pattern:?}: {e}"))
+}
+
+/// The method an XML-RPC body calls, when it is written as this application writes it: one call
+/// and nothing else, with every text in it escaped.
+fn xml_rpc_method(body: &str) -> Option<&str> {
+    let call = body.strip_prefix(r#"<?xml version="1.0" encoding="utf-8"?><methodCall><methodName>"#)?;
+    let (method, rest) = call.split_once("</methodName>")?;
+    let params = rest.strip_suffix("</methodCall>")?;
+    let plain = method.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_'));
+    let enclosed = params.is_empty() || (params.starts_with("<params>") && params.ends_with("</params>"));
+    let lower = params.to_ascii_lowercase();
+    let another = ["methodcall", "methodname", "<!", "<?"].iter().any(|mark| lower.contains(mark));
+    (plain && enclosed && !another).then_some(method)
 }
 
 /// JSON parsing that refuses what lenient parsers disagree about.
@@ -213,7 +234,9 @@ impl ReadAllowlist {
                     }
                 }
                 Matcher::GetWithQuery { path, param, allowed, allowed_params } => {
-                    if !(is_get && path.is_match(c.path)) {
+                    // Another rule can be for the same path with another parameter.
+                    let selects = c.query.iter().any(|(k, _)| k.eq_ignore_ascii_case(param));
+                    if !(is_get && path.is_match(c.path) && selects) {
                         continue;
                     }
                     if let Some((k, _)) = c.query.iter().find(|(k, _)| {
@@ -278,6 +301,22 @@ impl ReadAllowlist {
                         Access::Read
                     };
                     return Ok(Allowed { rule: rule.name, access, body: Some(canonical) });
+                }
+                Matcher::PostXmlRpc { path, methods, calls } => {
+                    if !(is_post && path.is_match(c.path)) {
+                        continue;
+                    }
+                    let body = c.body.and_then(|body| std::str::from_utf8(body).ok());
+                    let Some(body) = body else {
+                        return Err("request body is required to classify this call".into());
+                    };
+                    let Some(method) = xml_rpc_method(body) else {
+                        return Err("request body is not a single XML-RPC call".into());
+                    };
+                    if !methods.contains(&method) && !calls.iter().any(|call| call == body) {
+                        return Err(format!("the call `{method}` is not a read operation"));
+                    }
+                    return read(rule);
                 }
                 Matcher::PostAuth { path } => {
                     if is_post && path.is_match(c.path) {
@@ -347,6 +386,20 @@ impl Builder {
             name,
             matcher: Matcher::PostJsonField { path: anchored(path), field, allowed, envelope },
         });
+        self
+    }
+
+    /// XML-RPC calls: of `methods` with whatever parameters, and exactly the `calls` given whole.
+    pub fn post_xml_rpc(
+        mut self,
+        name: &'static str,
+        path: &str,
+        methods: &'static [&'static str],
+        calls: Vec<String>,
+    ) -> Self {
+        self.list
+            .rules
+            .push(Rule { name, matcher: Matcher::PostXmlRpc { path: anchored(path), methods, calls } });
         self
     }
 
