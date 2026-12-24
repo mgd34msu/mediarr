@@ -684,11 +684,18 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         limited_to.extend(v::i(record, "indexerId"));
         limited_to.retain(|i| *i > 0);
         limited_to.dedup();
-        let indexer = limited_to.iter().find_map(|i| ctx.mapped(src, "indexer", &i.to_string()));
+        let mut indexer = limited_to.iter().find_map(|i| ctx.mapped(src, "indexer", &i.to_string()));
         let mut enabled = v::b(record, "enabled").unwrap_or(true);
-        // For an indexer that is not here, it was not meant for any that is.
-        if indexer.is_none() && !limited_to.is_empty() {
-            enabled = false;
+        // For an indexer that is not here, it was not meant for any that is: it starts switched
+        // off, and what was chosen for it here since then stays.
+        let unresolved = indexer.is_none() && !limited_to.is_empty();
+        if unresolved {
+            let before = ctx.mapped(src, "releaseProfile", &id);
+            let chosen = existing.iter().find(|p| Some(p.id) == before);
+            indexer = chosen.and_then(|p| p.indexer_id);
+            enabled = chosen.is_some_and(|p| p.enabled);
+        }
+        if unresolved && indexer.is_none() && !enabled {
             ctx.tally.unmapped(
                 &src.key,
                 format!("release profile: {name}"),
@@ -697,7 +704,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 "the indexer it is limited to was not imported, so it was saved switched off; choose its \
                  indexer and switch it on",
             );
-        } else if limited_to.len() > 1 {
+        } else if limited_to.len() > 1 && !unresolved {
             ctx.tally.unmapped(
                 &src.key,
                 format!("release profile: {name}"),
