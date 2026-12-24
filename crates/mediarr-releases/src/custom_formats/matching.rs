@@ -24,6 +24,9 @@ pub struct FormatInput {
     pub release_title: String,
     /// The file name of a file, which release title conditions also look at.
     pub filename: Option<String>,
+    /// The name a file had before, when that is another one. Release title conditions look at
+    /// it as well: the new name need not say all that the old one did.
+    pub original_filename: Option<String>,
     /// Bytes.
     pub size: i64,
     /// The indexer flags, as the kind's upstream bit mask (see [`indexer_flag_bits`]).
@@ -65,6 +68,7 @@ impl FormatInput {
         Self {
             release_title,
             filename: None,
+            original_filename: None,
             size,
             indexer_flags,
             languages: languages.to_vec(),
@@ -135,20 +139,38 @@ fn pattern(value: &str) -> Option<Arc<regexes::Regex>> {
     regexes::compile(&format!("(?i){value}")).ok()
 }
 
-fn matches_text(value: &str, compared: Option<&str>) -> bool {
-    let (Some(compared), Some(re)) = (compared, pattern(value)) else { return false };
+/// The compiled pattern of a condition on text; none for the other conditions, and for a
+/// pattern that is empty or cannot be compiled, which no text matches.
+fn pattern_of(condition: &Condition) -> Option<Arc<regexes::Regex>> {
+    match condition {
+        Condition::ReleaseTitle(f) | Condition::Edition(f) | Condition::ReleaseGroup(f) => pattern(&f.value),
+        _ => None,
+    }
+}
+
+fn matches_text(pattern: Option<&regexes::Regex>, compared: Option<&str>) -> bool {
+    let (Some(compared), Some(re)) = (compared, pattern) else { return false };
     re.is_match(compared).unwrap_or(false)
 }
 
-/// Whether one condition holds for the input, before `negate`.
-fn condition_holds(condition: &Condition, input: &FormatInput, kind: ReleaseKind) -> bool {
+/// Whether one condition holds for the input, before `negate`. `pattern` is what
+/// [`pattern_of`] gives for it.
+fn condition_holds(
+    condition: &Condition,
+    pattern: Option<&regexes::Regex>,
+    input: &FormatInput,
+    kind: ReleaseKind,
+) -> bool {
     match condition {
-        Condition::ReleaseTitle(f) => {
-            matches_text(&f.value, Some(&input.release_title))
-                || matches_text(&f.value, input.filename.as_deref())
+        Condition::ReleaseTitle(_) => {
+            matches_text(pattern, Some(&input.release_title))
+                || [&input.filename, &input.original_filename].into_iter().flatten().any(|name| {
+                    // A file still named like its release needs no second look.
+                    *name != input.release_title && matches_text(pattern, Some(name))
+                })
         }
-        Condition::Edition(f) => matches_text(&f.value, input.edition.as_deref()),
-        Condition::ReleaseGroup(f) => matches_text(&f.value, input.release_group.as_deref()),
+        Condition::Edition(_) => matches_text(pattern, input.edition.as_deref()),
+        Condition::ReleaseGroup(_) => matches_text(pattern, input.release_group.as_deref()),
         Condition::Language(f) => {
             let compared = match input.original_language {
                 Some(original) if f.value == Language::ORIGINAL.id && original != Language::UNKNOWN => {
@@ -190,27 +212,61 @@ fn release_type_id(t: EpisodeReleaseType) -> i32 {
 
 /// Whether one condition is satisfied, `negate` applied (upstream's `IsSatisfiedBy`).
 pub fn satisfied(spec: &Specification, input: &FormatInput, kind: ReleaseKind) -> bool {
-    condition_holds(&spec.condition, input, kind) != spec.negate
+    condition_holds(&spec.condition, pattern_of(&spec.condition).as_deref(), input, kind) != spec.negate
+}
+
+/// The conditions of a format with their patterns compiled, for looking at many releases or
+/// files.
+#[derive(Debug, Clone)]
+pub(super) struct Prepared {
+    /// The places of the conditions in the format, by implementation, those that only compare
+    /// values first: most formats are ruled out without running a pattern.
+    groups: Vec<Vec<(usize, Option<Arc<regexes::Regex>>)>>,
+}
+
+impl Prepared {
+    pub(super) fn new(format: &CustomFormat) -> Self {
+        let mut groups: Vec<(ConditionKind, Vec<_>)> = Vec::new();
+        for (index, spec) in format.specifications.iter().enumerate() {
+            let entry = (index, pattern_of(&spec.condition));
+            match groups.iter_mut().find(|(k, _)| *k == spec.condition.kind()) {
+                Some((_, list)) => list.push(entry),
+                None => groups.push((spec.condition.kind(), vec![entry])),
+            }
+        }
+        groups.sort_by_key(|(_, list)| list.iter().any(|(_, pattern)| pattern.is_some()));
+        Self { groups: groups.into_iter().map(|(_, list)| list).collect() }
+    }
+
+    /// See [`matches`]. `format` is the one this was made of.
+    pub(super) fn matches(&self, format: &CustomFormat, input: &FormatInput, kind: ReleaseKind) -> bool {
+        let specs = &format.specifications;
+        !self.groups.is_empty()
+            && self.groups.iter().all(|group| {
+                let mut any = false;
+                for (index, pattern) in group {
+                    let spec = &specs[*index];
+                    // One that holds is enough, so the rest matter only when they must hold.
+                    if any && !spec.required {
+                        continue;
+                    }
+                    let holds =
+                        condition_holds(&spec.condition, pattern.as_deref(), input, kind) != spec.negate;
+                    if !holds && spec.required {
+                        return false;
+                    }
+                    any |= holds;
+                }
+                any
+            })
+    }
 }
 
 /// Whether the format matches: in every group of conditions of one implementation, no
 /// required condition fails and at least one condition holds (upstream's
 /// `SpecificationMatchesGroup.DidMatch`). A format without conditions matches nothing.
 pub fn matches(format: &CustomFormat, input: &FormatInput, kind: ReleaseKind) -> bool {
-    if format.specifications.is_empty() {
-        return false;
-    }
-    let mut groups: Vec<(ConditionKind, Vec<(bool, bool)>)> = Vec::new();
-    for spec in &format.specifications {
-        let result = (spec.required, satisfied(spec, input, kind));
-        match groups.iter_mut().find(|(k, _)| *k == spec.condition.kind()) {
-            Some((_, list)) => list.push(result),
-            None => groups.push((spec.condition.kind(), vec![result])),
-        }
-    }
-    groups.iter().all(|(_, results)| {
-        !results.iter().any(|(required, ok)| *required && !*ok) && results.iter().any(|(_, ok)| *ok)
-    })
+    Prepared::new(format).matches(format, input, kind)
 }
 
 /// The formats that match, ordered by name as upstream orders them.

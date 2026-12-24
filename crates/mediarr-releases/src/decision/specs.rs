@@ -124,6 +124,7 @@ fn resolve(
         None => FormatInput {
             release_title: title.to_string(),
             filename: None,
+            original_filename: None,
             size,
             indexer_flags: bits,
             languages,

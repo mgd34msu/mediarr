@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use mediarr_core::media_info::MediaInfo;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::{CustomFormat, FormatInput, matching};
+use mediarr_releases::custom_formats::{CustomFormat, FileFormats, KnownFile};
 use mediarr_releases::language::Language;
 use mediarr_releases::parser::{self, model::ParsedRelease};
 use mediarr_releases::quality::{self, DetectionSource, QualityModel, QualitySource};
@@ -90,6 +90,9 @@ pub struct LocalFile {
     pub custom_format_score: i32,
     /// Already in the title's folder: being added to the library, not moved into it.
     pub existing_file: bool,
+    /// The name it gets in the library, below its version's folder; none while that is not
+    /// known, and for a file that is there already.
+    pub library_name: Option<String>,
 }
 
 /// A rejection of a file, with whether trying again later could change it.
@@ -299,6 +302,7 @@ impl LocalFile {
             custom_format_names: Vec::new(),
             custom_format_score: 0,
             existing_file,
+            library_name: None,
         }
     }
 
@@ -355,7 +359,9 @@ impl LocalFile {
             });
     }
 
-    /// The custom formats the file matches and their score in the profile.
+    /// The custom formats the file matches and their score in the profile, by the name it gets
+    /// in the library too when that is known. Once the file is recorded under that name,
+    /// [`FileFormats::of`] gives the same formats for it.
     pub fn score(
         &mut self,
         kind: ReleaseKind,
@@ -364,16 +370,21 @@ impl LocalFile {
         original_language: Option<Language>,
         year: Option<i32>,
     ) {
-        let mut parsed = self.best_info().clone();
-        parsed.quality = self.quality;
-        parsed.release_group = self.release_group.clone();
-        if let Some(movie) = parsed.movie.as_mut() {
-            movie.edition = self.edition.clone();
-        }
-        let input =
-            FormatInput::from_release(&parsed, self.size, 0, &self.languages, original_language, year)
-                .with_filename(self.file_name());
-        let found = matching(formats, &input, kind);
+        let path = self.path.to_string_lossy();
+        let known = KnownFile {
+            scene_name: self.scene_name.as_deref(),
+            original_path: self.library_name.as_ref().map(|_| &*path),
+            path: self.library_name.as_deref().unwrap_or(&path),
+            quality: self.quality.quality,
+            languages: &self.languages,
+            release_group: self.release_group.as_deref(),
+            edition: self.edition.as_deref(),
+            size: self.size,
+            indexer_flags: self.grab.as_ref().map_or(&[], |g| g.indexer_flags.as_slice()),
+            release_type: None,
+        };
+        let ready = FileFormats::new(kind, formats.iter().cloned());
+        let found = ready.matching(&known, original_language, year);
         self.custom_formats = found.iter().map(|f| f.id).collect();
         self.custom_format_names = found.iter().map(|f| f.name.clone()).collect();
         self.custom_format_score = profile.map(|p| p.format_score(&self.custom_formats)).unwrap_or(0);

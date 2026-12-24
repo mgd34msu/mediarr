@@ -6,6 +6,7 @@
 //! Adding a media type means writing a module; nothing in the core changes.
 
 pub mod fields;
+pub mod folders;
 pub mod library;
 
 use std::sync::Arc;
