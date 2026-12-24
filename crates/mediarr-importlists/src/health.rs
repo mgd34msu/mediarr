@@ -7,7 +7,7 @@ use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 
 use crate::service::ImportLists;
 
-const TRIGGERS: &[&str] = &["importList", "importListStatus", "rootFolder"];
+const TRIGGERS: &[&str] = &["importList", "rootFolder"];
 
 /// Lists that are left alone after failing.
 #[derive(Debug)]

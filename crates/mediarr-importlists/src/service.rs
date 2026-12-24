@@ -612,6 +612,7 @@ impl ImportLists {
                 }
                 if let Some(id) = id {
                     self.inner.store.record_success(id).await?;
+                    self.status_changed();
                 }
             }
             Err(error) => {
@@ -625,11 +626,17 @@ impl ImportLists {
                         .store
                         .record_failure(id, &error.to_string(), retry_of(&error), self.inner.started_at)
                         .await?;
+                    self.status_changed();
                 }
             }
         }
         let ok = failures.iter().all(|f| f.warning);
         Ok(TestOutcome { id, name: Some(input.name), ok, failures, count })
+    }
+
+    /// Tells whoever shows or checks the lists that one was found to work or to fail.
+    fn status_changed(&self) {
+        self.inner.events.publish(RESOURCE, Action::Sync, None, &Value::Object(Map::new()));
     }
 
     /// Tests a saved list.
