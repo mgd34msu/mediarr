@@ -909,8 +909,18 @@ impl Library {
                 let title = find_title(&*txn, title_id).await?;
                 let descriptor = self.registry.require(&title.media_type)?;
                 let module = self.module(descriptor)?;
-                let all = item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
-                let by_id: HashMap<i64, &item::Model> = all.iter().map(|i| (i.id, i)).collect();
+                // Only the items that are named are read, with the parents they have and are to
+                // have: those of an artist with many releases are tens of thousands.
+                let named: Vec<i64> =
+                    changes.iter().flat_map(|c| [Some(c.id), c.parent_id]).flatten().collect();
+                let mut by_id = items_of_title(&txn, title_id, &named).await?;
+                let parents: Vec<i64> = changes
+                    .iter()
+                    .filter(|c| c.parent_id.is_some())
+                    .filter_map(|c| by_id.get(&c.id)?.parent_id)
+                    .filter(|parent| !by_id.contains_key(parent))
+                    .collect();
+                by_id.extend(items_of_title(&txn, title_id, &parents).await?);
                 let mut planned: Vec<item::Model> = Vec::with_capacity(changes.len());
                 let mut seen = HashSet::new();
                 for change in changes {
@@ -925,7 +935,7 @@ impl Library {
                         .iter()
                         .find(|k| k.id == current.kind)
                         .ok_or_else(|| Error::Internal(format!("item {} has an unknown kind", current.id)))?;
-                    let mut next = (*current).clone();
+                    let mut next = current.clone();
                     if let Some(parent) = change.parent_id
                         && Some(parent) != current.parent_id
                     {
@@ -975,7 +985,7 @@ impl Library {
                 // First let go of every number and foreign id that changes, then take the new
                 // ones: two items may trade places.
                 for next in &planned {
-                    let current = by_id[&next.id];
+                    let current = &by_id[&next.id];
                     if current.number_key != next.number_key
                         || current.parent_key != next.parent_key
                         || current.foreign_key != next.foreign_key
@@ -2069,6 +2079,22 @@ pub(super) async fn place<C: ConnectionTrait>(
     };
     check_path_length(&path)?;
     Ok((root.id, path))
+}
+
+/// Those of the given items that are of the title, by id.
+async fn items_of_title(
+    txn: &DatabaseTransaction,
+    title_id: i64,
+    ids: &[i64],
+) -> Result<HashMap<i64, item::Model>> {
+    let mut found = HashMap::new();
+    for chunk in ids.chunks(500) {
+        // Asked by id alone and looked at here: with the title in the question as well, a
+        // database may go through all items of the title to answer it.
+        let rows = item::Entity::find().filter(item::Column::Id.is_in(chunk.iter().copied())).all(txn).await?;
+        found.extend(rows.into_iter().filter(|item| item.title_id == title_id).map(|item| (item.id, item)));
+    }
+    Ok(found)
 }
 
 async fn insert_items(
