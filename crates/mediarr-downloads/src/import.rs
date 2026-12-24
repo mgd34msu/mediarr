@@ -211,12 +211,17 @@ impl FolderImporter {
         }
         match self.fs.rename(from, to).await {
             Ok(()) => Ok(()),
-            Err(error) if error.is_safe_mode() => Err(error.to_string()),
-            Err(_) => {
+            Err(error) if error.io_kind() == Some(std::io::ErrorKind::CrossesDevices) => {
                 // Another file system: copy, then take the original away.
                 self.fs.copy(from, to).await.map_err(|e| e.to_string())?;
-                self.fs.remove_file(from).await.map_err(|e| e.to_string())
+                let Err(error) = self.fs.remove_file(from).await else { return Ok(()) };
+                // The file must not end up in both places: the copy is taken back.
+                if let Err(second) = self.fs.remove_file(to).await {
+                    tracing::warn!(error = %second, path = %to.display(), "a copy could not be taken back");
+                }
+                Err(error.to_string())
             }
+            Err(error) => Err(error.to_string()),
         }
     }
 }
