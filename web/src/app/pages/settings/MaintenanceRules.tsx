@@ -438,16 +438,26 @@ function RunRow({ run }: { run: MaintenanceRunSummary }) {
   );
 }
 
-function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: number | undefined; onRule: (id: number | undefined) => void }) {
-  const [view, setView] = useState<RunView>({ page: 1, dryRun: "" });
-  const current: RunView = { ...view, ...(ruleId === undefined ? {} : { ruleId }) };
+/** Whose runs are shown, and which page of them: a page number means nothing for another rule. */
+interface Reports {
+  ruleId: number | undefined;
+  page: number;
+}
+
+function Runs({ rules, shown, onShow }: { rules: MaintenanceRule[]; shown: Reports; onShow: (shown: Reports) => void }) {
+  const { ruleId, page: pageNumber } = shown;
+  const [dryRun, setDryRun] = useState<RunView["dryRun"]>("");
+  const current: RunView = { page: pageNumber, dryRun, ...(ruleId === undefined ? {} : { ruleId }) };
   const runs = useQuery(maintenanceRunsQuery(current));
   const [clearing, setClearing] = useState(false);
   const clear = useAction(() => apiDelete(withQuery("/maintenance/run", { ruleId })), {
     refresh: ["maintenanceRun"],
     done: () => t("The runs were deleted"),
     failed: t("The runs were not deleted."),
-    onDone: () => setClearing(false),
+    onDone: () => {
+      setClearing(false);
+      onShow({ ruleId, page: 1 });
+    },
   });
   return (
     <section aria-labelledby="maintenance-runs-heading" className="flex flex-col gap-3">
@@ -456,7 +466,7 @@ function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: num
           {t("Reports and history")}
         </h2>
         <div className="flex flex-wrap items-end gap-2">
-          <SelectField label={t("Rule")} value={ruleId === undefined ? "" : String(ruleId)} onChange={(event) => onRule(event.target.value === "" ? undefined : Number(event.target.value))}>
+          <SelectField label={t("Rule")} value={ruleId === undefined ? "" : String(ruleId)} onChange={(event) => onShow({ ruleId: event.target.value === "" ? undefined : Number(event.target.value), page: 1 })}>
             <option value="">{t("Every rule")}</option>
             {rules.map((rule) => (
               <option key={rule.id} value={rule.id}>
@@ -466,8 +476,11 @@ function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: num
           </SelectField>
           <SelectField
             label={t("Runs")}
-            value={view.dryRun}
-            onChange={(event) => setView({ page: 1, dryRun: event.target.value === "true" ? "true" : event.target.value === "false" ? "false" : "" })}
+            value={dryRun}
+            onChange={(event) => {
+              setDryRun(event.target.value === "true" ? "true" : event.target.value === "false" ? "false" : "");
+              onShow({ ruleId, page: 1 });
+            }}
           >
             <option value="">{t("Dry runs and real runs")}</option>
             <option value="true">{t("Dry-run reports")}</option>
@@ -491,7 +504,7 @@ function Runs({ rules, ruleId, onRule }: { rules: MaintenanceRule[]; ruleId: num
                   <RunRow key={run.id} run={run} />
                 ))}
               </ul>
-              <Pagination page={view.page} pageSize={page.pageSize} total={page.total} onPage={(next) => setView({ ...view, page: next })} />
+              <Pagination page={pageNumber} pageSize={page.pageSize} total={page.total} onPage={(next) => onShow({ ruleId, page: next })} />
             </>
           )
         }
@@ -573,7 +586,7 @@ export function MaintenanceRulesPage() {
   const rules = useQuery(maintenanceRulesQuery());
   const [editing, setEditing] = useState<{ rule: MaintenanceRule | null; kind: MaintenanceRuleKind } | null>(null);
   const [removing, setRemoving] = useState<MaintenanceRule | null>(null);
-  const [reportsOf, setReportsOf] = useState<number | undefined>(undefined);
+  const [reports, setReports] = useState<Reports>({ ruleId: undefined, page: 1 });
   const remove = useAction((rule: MaintenanceRule) => apiDelete(`/maintenance/rule/${rule.id}`), {
     refresh: ["maintenanceRule"],
     done: (_, rule) => t("{name} was deleted", { name: rule.rule.name }),
@@ -628,13 +641,13 @@ export function MaintenanceRulesPage() {
                             status={state}
                             onEdit={() => setEditing({ rule, kind: rule.rule.kind })}
                             onRemove={() => setRemoving(rule)}
-                            onReports={() => setReportsOf(rule.id)}
+                            onReports={() => setReports({ ruleId: rule.id, page: 1 })}
                           />
                         ))}
                       </ul>
                     )}
                   </section>
-                  <Runs rules={list} ruleId={reportsOf} onRule={setReportsOf} />
+                  <Runs rules={list} shown={reports} onShow={setReports} />
                 </>
               )}
             </QueryView>
