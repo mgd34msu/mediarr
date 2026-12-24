@@ -29,8 +29,10 @@ The usual path is: [prepare](#before-you-start), [dry run](#the-dry-run),
    at another path than the installs do (Radarr has the movies at `/smbshares/movies`, Mediarr
    at `/mnt/movies`), give a [folder mapping](#folder-mappings); otherwise use the same paths,
    or in Docker the same container paths as the old containers.
-2. Start Mediarr once and create the owner account. When its SQLite database is kept outside the
-   data directory (`--sqlite-path`), move it in first: an import needs it there
+2. Start Mediarr once and create the owner account. Without one, the owner of Jellyseerr or
+   Overseerr becomes the owner here, and the import is refused when they have a password there,
+   because it cannot be read and nobody could sign in afterwards. When Mediarr's SQLite database is
+   kept outside the data directory (`--sqlite-path`), move it in first: an import needs it there
    ([safe mode](configuration.md#safe-mode)).
 3. Enter your [metadata provider keys](configuration.md#metadata-provider-keys) in Settings ›
    Metadata, before the import. When a Sonarr is among the installs, **TheTVDB** needs one: Sonarr
@@ -83,11 +85,6 @@ a user. Mediarr counts over at most 365 days, so a limit without a period counts
 
 These are not read at all, and the report does not list them. Set them up again in Mediarr:
 
-- which **collections** Radarr monitors. Mediarr too adds the missing films of a monitored
-  collection by itself, but after the import no collection is monitored: turn on those you want
-  under Movies › Collections, or no new film of them is added after the cutover;
-- the **notification services of Jellyseerr, Overseerr and Bazarr** (Discord, Telegram, mail and so
-  on): add them under Settings › Connect. Those of the other applications are imported;
 - what belongs to one user of Jellyseerr or Overseerr: their languages, places to be notified at,
   watchlist, and whether their Plex watchlist is requested (Users, on the page of the user, and each
   user's own profile);
@@ -105,6 +102,12 @@ These are not read at all, and the report does not list them. Set them up again 
 
 The report lists these:
 
+- The **notifications of Jellyseerr, Overseerr and Bazarr** (Discord, Telegram, mail and so on): add
+  them under Settings › Connect. Those of the other applications are imported.
+- **Collections that a second Radarr install monitors**, such as `4k`: Mediarr adds the films of a
+  collection as the usual version, so only the collections of the default install stay monitored. One
+  whose root folder was not imported is left out too. Choose its folder under Movies › Collections
+  and monitor it there.
 - **Import lists of Trakt, Spotify, Simkl and MyAnimeList** need an application of your own,
   registered at the service (its client ID, and the secret where one is asked for). The other
   programs use one of theirs, which Mediarr cannot use, so such lists are reported as not imported:
@@ -188,7 +191,8 @@ in recent changes later, repeat all of the runs.
 An install usually runs on another machine or in a container, and names its folders as it sees
 them (`/smbshares/movies`, `/data/tv`, `D:\Films`). A folder mapping says where such a folder is
 on this machine, as *their folder* = *folder here*: `/smbshares/movies` = `/mnt/movies`. Every
-path read from the installs (titles, root folders, files) goes through the mappings before
+path read from the installs (titles, root folders, files, the folders of a blackhole download
+client, the script a notification runs) goes through the mappings before
 anything is imported; the innermost matching folder wins, and a path no mapping covers is kept
 as it is. A mapping of `/` holds for everything. Windows folders are matched without regard to case
 or slash direction.
@@ -319,6 +323,8 @@ writing anything. Its report has:
 - **Credentials the installs did not give out**: records that will need their secret filled
   in.
 
+When something would keep the import itself from being made, the dry run ends by saying what.
+
 Read the skipped and failed lists. Most issues are fixed on Mediarr's side (a folder mapping,
 a mount) or in the old install (an unmatched title), followed by another dry run.
 
@@ -353,8 +359,8 @@ work and sending theirs. This is the time to:
 - fill in the credentials listed in the report (download client passwords, indexer keys,
   notification tokens), and any metadata provider key that is still missing (Settings ›
   Metadata), TheTVDB's above all: series from Sonarr are not brought up to date without it;
-- set up [what is not brought over](#what-is-not-brought-over), above all the collections to
-  monitor and the notifications that Jellyseerr, Overseerr or Bazarr sent;
+- set up [what is not brought over](#what-is-not-brought-over), above all the notifications that
+  Jellyseerr, Overseerr or Bazarr sent;
 - check the root folders, profiles and versions of a few titles of each install;
 - add users who did not come from Jellyseerr or Overseerr, and set up sign-in.
 
