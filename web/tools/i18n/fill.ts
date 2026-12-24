@@ -4,10 +4,11 @@
 // A string of Mediarr's English catalogue is translated where one of the upstream applications
 // has a key whose English text is the same string (letter case, white space and a closing full
 // stop aside) and a translation of that key into the language. The Servarr applications are
-// asked first (Radarr, Sonarr, Lidarr, Prowlarr: src/NzbDrone.Core/Localization/Core), then
-// Seerr (src/i18n/locale). A translation is taken only when it names the same placeholders as
-// the English string. A catalogue holds only what it translates; the interface shows English
-// for the rest.
+// asked first (Sonarr, whose licence allows any later version of the GPL, then Radarr, Lidarr
+// and Prowlarr: src/NzbDrone.Core/Localization/Core), then Seerr (src/i18n/locale). A
+// translation is taken only when it names the same placeholders as the English string and is
+// not known to say something else (see `misleading`). A catalogue holds only what it
+// translates; the interface shows English for the rest.
 //
 //   MEDIARR_REFERENCE_ROOT=<path to reference> bun tools/i18n/fill.ts
 
@@ -17,7 +18,7 @@ import { LOCALES } from "../../src/lib/locales";
 
 const WEB = join(import.meta.dirname, "..", "..");
 const REFERENCE = process.env.MEDIARR_REFERENCE_ROOT ?? join(WEB, "..", "reference");
-const SERVARR = ["radarr", "sonarr", "lidarr", "prowlarr"] as const;
+const SERVARR = ["sonarr", "radarr", "lidarr", "prowlarr"] as const;
 
 type Catalogue = Record<string, string>;
 
@@ -52,6 +53,34 @@ function punctuate(english: string, translated: string): string {
   if (english.endsWith(".") && !stops.test(text)) return `${text}.`;
   if (!english.endsWith(".") && text.endsWith(".") && !text.endsWith("...")) return text.slice(0, -1);
   return text;
+}
+
+// Words with several senses, where the upstream key with the same English means another one,
+// by the languages in which that shows: "Clear" as in clear weather, a music "Track" as a
+// trace or the act of tracking, a "Period" of time as the punctuation mark. "Open" is both the
+// state of an issue and what a link does, so no one translation of it is right in both places.
+const OTHER_SENSE: Record<string, readonly string[] | "all"> = {
+  Clear: ["ar", "bg", "hi", "ja", "nb-NO", "th", "vi"],
+  "Edit release profile": ["ja"],
+  Open: "all",
+  Period: ["de", "fi", "ko", "pt-BR"],
+  "Release hash": ["ja"],
+  "Release profiles": ["ja"],
+  Track: ["ar", "bg", "ca", "de", "el", "fi", "fr", "he", "hi", "is", "ja", "ko", "pl", "pt", "ro", "sk", "th", "tr", "vi", "zh-Hans"],
+  Tracks: ["ar", "ca", "de", "el", "es", "es-MX", "fr", "he", "hi", "is", "ja", "ko", "pl", "pt", "ro", "sk", "th", "tr", "vi", "zh-Hans"],
+};
+
+// Services a translation must not bring in: one that names a service the English does not is
+// the translation of another string ("IMDb id" given as the id of TMDb).
+const SERVICES = ["tmdb", "tvdb", "imdb", "trakt", "plex", "jellyfin", "emby", "musicbrainz", "tvmaze"].map((name) => new RegExp(`(?<![a-z])(?:the)?${name}`, "i"));
+
+/** Whether a translation found for `english` is one that would mislead in `tag`. */
+function misleading(english: string, translated: string, tag: string): boolean {
+  const senses = OTHER_SENSE[english];
+  if (senses === "all" || senses?.includes(tag)) return true;
+  if (SERVICES.some((service) => service.test(translated) && !service.test(english))) return true;
+  // The Persian catalogues name several pages and lists after the button that adds to them.
+  return tag === "fa" && translated.startsWith("افزودن") && !/^(Add|New)\b/.test(english);
 }
 
 interface Source {
@@ -106,7 +135,7 @@ for (const locale of LOCALES) {
         if (placeholders(from.english[upstreamKey] ?? "") !== names) continue;
         for (const file of files) {
           const translated = from.load(file)[upstreamKey];
-          if (translated && translated.trim() !== "" && placeholders(translated) === names) {
+          if (translated && translated.trim() !== "" && placeholders(translated) === names && !misleading(english, translated, locale.tag)) {
             out[key] = punctuate(english, translated);
             break search;
           }
