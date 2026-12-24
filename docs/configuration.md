@@ -209,7 +209,11 @@ CREATE SCHEMA mediarr AUTHORIZATION mediarr;
 
 Use percent-encoding for special characters in the password
 (`@` as `%40`). Options of the connection go into the URL's query, such as
-`?sslmode=require`.
+`?sslmode=require`. Without `sslmode`, the connection is encrypted when the server offers it, and
+its certificate is not checked. With `sslmode=verify-ca` or `sslmode=verify-full` the certificate
+is checked against the certificate store of the system. For one from an authority of your own,
+install that authority's certificate on the system or name its file:
+`?sslmode=verify-full&sslrootcert=/config/ca.pem`.
 
 **Choose the database when you set Mediarr up.** An installation cannot be moved from SQLite to
 PostgreSQL or back: nothing converts the data, and a [backup](#backups) is restored only on the
