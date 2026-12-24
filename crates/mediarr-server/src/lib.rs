@@ -221,8 +221,7 @@ pub async fn lift_safe_mode(overrides: &Overrides) -> Result<Lifted, StartError>
     // directory no longer forces safe mode now its mark is gone, but the database file itself
     // may live outside the data directory, where the first gate would still refuse it.
     #[allow(clippy::disallowed_methods)] // A gate held by nothing, only to reach the database while lifting.
-    let open_fs =
-        Fs::new(mediarr_fs::FsConfig { safe_mode: false, app_data: fs.app_data().to_path_buf() });
+    let open_fs = Fs::new(mediarr_fs::FsConfig { safe_mode: false, app_data: fs.app_data().to_path_buf() });
     let db_lock = match mediarr_db::lock_instance(&database, &open_fs).await {
         Ok(held) => held,
         Err(mediarr_db::Error::InUse(who)) => {

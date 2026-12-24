@@ -71,7 +71,8 @@ pub async fn connect(
     let hello = EventFrame::Hello { version: env!("CARGO_PKG_VERSION"), safe_mode: core.fs().safe_mode() };
     let hello = serde_json::to_string(&hello).map_err(|e| mediarr_core::Error::Internal(e.to_string()))?;
     let every = core.events().heartbeat();
-    Ok(upgrade.on_upgrade(move |socket| serve(socket, subscription, hello, every, core, identity, credentials)))
+    Ok(upgrade
+        .on_upgrade(move |socket| serve(socket, subscription, hello, every, core, identity, credentials)))
 }
 
 async fn serve(
