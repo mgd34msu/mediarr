@@ -3048,6 +3048,7 @@
   "The user has no password yet; with one, they can sign in with it.": "The user has no password yet; with one, they can sign in with it.",
   "The user name or the password is not right.": "The user name or the password is not right.",
   "The user was not added.": "The user was not added.",
+  "The users could not be loaded, so none can be picked and the rule is for every user: {message}": "The users could not be loaded, so none can be picked and the rule is for every user: {message}",
   "The users could not be loaded, so whom the rule is for stays as it is: {message}": "The users could not be loaded, so whom the rule is for stays as it is: {message}",
   "The users could not be loaded.": "The users could not be loaded.",
   "The users were not imported.": "The users were not imported.",

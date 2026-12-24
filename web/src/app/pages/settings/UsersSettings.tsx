@@ -532,7 +532,9 @@ function RuleUsers({ value, onChange }: { value: number[]; onChange: (users: num
   if (users.isError)
     return (
       <p role="alert" className="text-sm text-danger">
-        {t("The users could not be loaded, so whom the rule is for stays as it is: {message}", { message: users.error.message })}
+        {value.length === 0
+          ? t("The users could not be loaded, so none can be picked and the rule is for every user: {message}", { message: users.error.message })
+          : t("The users could not be loaded, so whom the rule is for stays as it is: {message}", { message: users.error.message })}
       </p>
     );
   const known = new Set(users.data.map((user) => user.id));
