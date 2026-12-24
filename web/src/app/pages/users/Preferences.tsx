@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { type SyntheticEvent, useState } from "react";
 import { apiDelete, apiGet, apiPost, urlBase } from "@/lib/api";
 import { TagPicker } from "@/app/TagPicker";
+import { SECRET_MASK } from "@/lib/indexers";
 import { mediaTypesQuery, rootFoldersQuery } from "@/lib/queries";
 import { NOTIFICATION_LABEL } from "@/lib/requests";
 import type { NotificationType, PushSubscriptionView, UserMediaDefaults, UserPreferences, UserQuotaLimit, UserQuotaStatus, WebPushInfo } from "@/lib/shapes";
@@ -38,6 +39,29 @@ function NumberField({ value, onChange, ...rest }: Omit<TextFieldProps, "value" 
         if (number !== null && number >= 0) onChange(number);
       }}
       onBlur={() => setTyped(null)}
+    />
+  );
+}
+
+function selectMask(event: SyntheticEvent<HTMLInputElement>): void {
+  const box = event.currentTarget;
+  if (box.value === SECRET_MASK && (box.selectionStart !== 0 || box.selectionEnd !== box.value.length)) box.select();
+}
+
+/**
+ * A token, which once saved is shown as a mask. The mask stands for all of it, so it is only ever
+ * selected as a whole: what is typed takes its place, and a box only passed through keeps it.
+ */
+function TokenField({ value, onChange, ...rest }: Omit<TextFieldProps, "value" | "onChange"> & { value: string | null; onChange: (value: string | null) => void }) {
+  return (
+    <TextField
+      {...rest}
+      type="password"
+      autoComplete="new-password"
+      value={value ?? ""}
+      onFocus={selectMask}
+      onSelect={selectMask}
+      onChange={(event) => onChange(event.target.value || null)}
     />
   );
 }
@@ -264,9 +288,9 @@ export function NotificationPreferences({ value, onChange, own = false }: { valu
         <TextField label={t("Telegram chat id")} value={notifications.telegramChatId ?? ""} onChange={(event) => set({ telegramChatId: event.target.value || null })} />
         <TextField label={t("Telegram topic id")} value={notifications.telegramThreadId ?? ""} onChange={(event) => set({ telegramThreadId: event.target.value || null })} />
         <TextField label={t("Pushover user key")} value={notifications.pushoverUserKey ?? ""} onChange={(event) => set({ pushoverUserKey: event.target.value || null })} />
-        <TextField label={t("Pushover application token")} value={notifications.pushoverApplicationToken ?? ""} onChange={(event) => set({ pushoverApplicationToken: event.target.value || null })} />
+        <TokenField label={t("Pushover application token")} value={notifications.pushoverApplicationToken} onChange={(pushoverApplicationToken) => set({ pushoverApplicationToken })} />
         <TextField label={t("Pushover sound")} value={notifications.pushoverSound ?? ""} onChange={(event) => set({ pushoverSound: event.target.value || null })} />
-        <TextField label={t("Pushbullet access token")} type="password" value={notifications.pushbulletAccessToken ?? ""} onChange={(event) => set({ pushbulletAccessToken: event.target.value || null })} autoComplete="off" />
+        <TokenField label={t("Pushbullet access token")} value={notifications.pushbulletAccessToken} onChange={(pushbulletAccessToken) => set({ pushbulletAccessToken })} />
       </div>
       <TextAreaField
         label={t("PGP public key")}
