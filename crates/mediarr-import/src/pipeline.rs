@@ -2,7 +2,7 @@
 //! `ImportDecisionMaker`, `ImportApprovedMovie`, `MovieFileMovingService`,
 //! `UpgradeMediaFileService` and `ImportScriptService`, for every media type).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -281,6 +281,34 @@ fn superseded_tracks(items: &[Item], coming: &[i64], filed: &HashSet<i64>) -> Ha
         .collect()
 }
 
+/// The album named for each file of a request by its items: the item above the first of them
+/// that has no parent.
+fn albums_of<'a>(items: &[Item], named: impl Iterator<Item = &'a [i64]>) -> Vec<Option<i64>> {
+    let find = |id: i64| items.iter().find(|item| item.id == id);
+    let album = |ids: &[i64]| {
+        let mut item = find(*ids.first()?)?;
+        while let Some(parent) = item.parent_id.and_then(find) {
+            item = parent;
+        }
+        Some(item.id)
+    };
+    named.map(album).collect()
+}
+
+/// The files of one folder, apart where a request says they are of different albums: those are
+/// not matched as one release. Files with no album named go with the others when these name one,
+/// else by themselves.
+fn split_by<T>(albums: Vec<Option<i64>>, files: Vec<T>) -> Vec<Vec<T>> {
+    if albums.iter().flatten().collect::<HashSet<_>>().len() < 2 {
+        return vec![files];
+    }
+    let mut out: BTreeMap<Option<i64>, Vec<T>> = BTreeMap::new();
+    for (album, file) in albums.into_iter().zip(files) {
+        out.entry(album).or_default().push(file);
+    }
+    out.into_values().collect()
+}
+
 /// The items and the quality of each file that comes into a version of an artist.
 type Coming = Vec<(Vec<i64>, i32)>;
 
@@ -425,7 +453,13 @@ impl Pipeline {
             let Ok(said) = version_said(detail, item.version_id, grab.as_ref()) else { continue };
             entries.push((title_id, said.map(|v| v.id), PathBuf::from(&item.path), (item, grab)));
         }
+        let mut apart = Vec::new();
         for ((_, version_id, _), members) in crate::group::groups(entries) {
+            let named = members.iter().map(|(item, _)| item.item_ids.as_deref().unwrap_or_default());
+            let albums = albums_of(&detail.items, named);
+            apart.extend(split_by(albums, members).into_iter().map(|members| (version_id, members)));
+        }
+        for (version_id, members) in apart {
             let mut locals = Vec::new();
             let mut given = Vec::new();
             for (item, grab) in members {
@@ -458,6 +492,8 @@ impl Pipeline {
             let mut given: Vec<i64> = given.into_iter().flatten().collect();
             given.sort_unstable();
             given.dedup();
+            // The last release named holds: one that is named itself, over that of a track.
+            given.sort_by_key(|id| detail.items.iter().any(|i| i.id == *id && i.kind == "release"));
             let Ok((version, found)) =
                 self.identify_group(group.as_ref(), detail, version_id, &locals, &given, context).await
             else {
