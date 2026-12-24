@@ -322,6 +322,13 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
 
 // ----- users ------------------------------------------------------------------------------------
 
+/// What a user of Seerr may do in Mediarr. An import makes nobody but the owner an
+/// administrator. Another one of Seerr, whose permissions often say nothing but that, gets
+/// every other permission.
+fn permissions_of(raw: i64) -> i64 {
+    if raw & permissions::ADMIN != 0 { permissions::ALL & !permissions::ADMIN } else { raw }
+}
+
 fn user_type_of(record: &Value) -> (&'static str, Option<&'static str>) {
     match v::i(record, "userType") {
         Some(1) => ("plex", Some("plex")),
@@ -442,7 +449,8 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 format!("user: {username}"),
                 "permissions",
                 Some("Admin".into()),
-                "only the owner is an administrator in Mediarr; the user's other permissions were kept",
+                "only the owner is made an administrator by the import; the user was given every other \
+                 permission, and can be made an administrator in the user settings",
             );
         }
         let (user_type, server_kind) = user_type_of(record);
@@ -507,11 +515,7 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             media_server_kind: Set(server_kind.filter(|k| *k != "plex").map(str::to_string)),
             media_server_user_id: Set(server_user.clone()),
             media_server_username: Set(v::s(record, "jellyfinUsername")),
-            permissions: Set(if make_owner {
-                permissions::ADMIN
-            } else {
-                raw_permissions & !permissions::ADMIN
-            }),
+            permissions: Set(if make_owner { permissions::ADMIN } else { permissions_of(raw_permissions) }),
             is_owner: Set(make_owner),
             disabled: Set(false),
             settings: Set(with_quotas(&json!({}), &quotas).unwrap_or_else(|| json!({}))),
@@ -567,7 +571,7 @@ async fn update_user(
     if row.is_owner || !added_by_import {
         return Ok(());
     }
-    let permissions = v::i(record, "permissions").map_or(row.permissions, |p| p & !permissions::ADMIN);
+    let permissions = v::i(record, "permissions").map_or(row.permissions, permissions_of);
     let mut without = row.settings.clone();
     if let Some(all) = without.get_mut("quotas").and_then(Value::as_object_mut) {
         for (_, media_type) in QUOTAS {
