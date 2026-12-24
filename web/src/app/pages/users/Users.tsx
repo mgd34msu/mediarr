@@ -176,6 +176,7 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
 }
 
 function BulkDialog({ ids, onClose }: { ids: number[]; onClose: () => void }) {
+  const me = useMe();
   const [permissions, setPermissions] = useState(0);
   const save = useAction(() => apiPut("/user/bulk", { ids, permissions }), {
     refresh: ["user"],
@@ -198,7 +199,7 @@ function BulkDialog({ ids, onClose }: { ids: number[]; onClose: () => void }) {
       }
     >
       <p className="mb-3 text-sm text-ink-muted">{t("These replace what each of them may do now.")}</p>
-      <PermissionEditor value={permissions} onChange={setPermissions} />
+      <PermissionEditor value={permissions} onChange={setPermissions} grantable={me.user.isOwner ? null : me.user.permissions} />
     </Dialog>
   );
 }
