@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use mediarr_core::Core;
 use mediarr_core::files::MediaFile;
-use mediarr_core::media::library::{TitleDetail, Version};
+use mediarr_core::media::library::{Item, TitleDetail, Version};
 use mediarr_core::media_info::{MediaAnalyzer, MediaInfo};
 use mediarr_core::media_settings::MediaManagementSettings;
 use mediarr_fs::Program;
@@ -100,6 +100,16 @@ struct AlbumTags {
     release: String,
 }
 
+/// The title of an album as it is compared.
+fn as_compared(title: &str) -> String {
+    let bare = DISC_IN_TITLE.as_ref().map(|disc| disc.replace(title, ""));
+    let bare = bare.filter(|bare| !bare.trim().is_empty());
+    let title = bare.as_deref().unwrap_or(title).to_lowercase();
+    let letters: String = title.chars().filter(|c| c.is_alphanumeric()).collect();
+    // A title of signs only keeps them.
+    if letters.is_empty() { title } else { letters }
+}
+
 /// Those of the tags ffprobe reports, of the file or of its audio stream (Ogg keeps them there).
 fn album_tags(probe: &Value) -> AlbumTags {
     let streams = probe.get("streams").and_then(Value::as_array);
@@ -110,14 +120,7 @@ fn album_tags(probe: &Value) -> AlbumTags {
         let key: String = key.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
         let Some(value) = value.as_str().map(str::trim).filter(|v| !v.is_empty()) else { continue };
         match key.as_str() {
-            "album" => {
-                let bare = DISC_IN_TITLE.as_ref().map(|disc| disc.replace(value, ""));
-                let bare = bare.filter(|bare| !bare.trim().is_empty());
-                let title = bare.as_deref().unwrap_or(value).to_lowercase();
-                let letters: String = title.chars().filter(|c| c.is_alphanumeric()).collect();
-                // A title of signs only keeps them.
-                out.album = if letters.is_empty() { title } else { letters };
-            }
+            "album" => out.album = as_compared(value),
             "musicbrainzreleasegroupid" => out.release_group = value.to_lowercase(),
             "musicbrainzalbumid" => out.release = value.to_lowercase(),
             "albumartist" => out.album_artist = Some(value.to_string()),
@@ -239,6 +242,18 @@ async fn tags_of(core: &Core, files: impl Iterator<Item = &Path>) -> Vec<AlbumTa
 pub(crate) async fn artists_of(core: &Core, file: &Path) -> Vec<String> {
     let tags = tags_of(core, std::iter::once(file)).await.pop().unwrap_or_default();
     tags.album_artist.into_iter().chain(tags.artist).collect()
+}
+
+/// Whether the tags of a file name an album, and it is none of `album`: an album and its releases,
+/// which have names and ids of their own.
+pub(crate) async fn names_another(core: &Core, file: &Path, album: &[&Item]) -> bool {
+    let tags = tags_of(core, std::iter::once(file)).await.pop().unwrap_or_default();
+    let is_named = |item: &&Item| {
+        let id = item.foreign_id.as_deref().unwrap_or_default().to_lowercase();
+        (!id.is_empty() && (id == tags.release_group || id == tags.release))
+            || alike(&as_compared(&item.name), &tags.album)
+    };
+    !tags.album.is_empty() && !album.iter().any(is_named)
 }
 
 #[async_trait::async_trait]

@@ -419,7 +419,8 @@ impl Pipeline {
     /// all of them, and files whose folder is not named for what they are said to be of are
     /// matched again. The files of an album are also matched again, all together, when they are
     /// said to be of several releases of it and when more of them came: which release it is
-    /// shows only in the whole.
+    /// shows only in the whole. For files loose in the folder of the version, whose name says
+    /// nothing of an album, the album in their tags counts.
     async fn look_again(
         &self,
         detail: &TitleDetail,
@@ -471,6 +472,10 @@ impl Pipeline {
             .map(|path| (detail.title.id, Some(version.id), beside_other_discs(path), path))
             .collect();
         let mut again: Vec<Group<'_>> = Vec::new();
+        let is_loose = |file: &MediaFile| {
+            beside_other_discs(Path::new(&file.path)).parent() == Some(Path::new(&version.path))
+        };
+        let whole = |items: &[i64]| items.first().and_then(|item| whole_above(&by_id, *item));
         for ((_, _, folder), paths) in groups(entries) {
             let mut group = Group::default();
             for path in paths {
@@ -480,8 +485,31 @@ impl Pipeline {
                     None => group.unknown.push(path.clone()),
                 }
             }
-            // The folder of an artist whose albums have none says nothing of any of them.
-            if group.recorded.is_empty() || group.has_imported || folder == Path::new(&version.path) {
+            if folder == Path::new(&version.path) {
+                group.recorded.retain(|file| is_old(file.0));
+                let mut state = std::hash::DefaultHasher::new();
+                ("loose", version.id, &group.recorded).hash(&mut state);
+                if !self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(state.finish()) {
+                    continue;
+                }
+                let mut others = Group::default();
+                for file in group.recorded {
+                    let Some(album) = whole(&file.0.item_ids) else { continue };
+                    let album: Vec<&Item> = detail
+                        .items
+                        .iter()
+                        .filter(|item| item.id == album || item.parent_id == Some(album))
+                        .collect();
+                    if crate::group::names_another(self.core(), Path::new(&file.0.path), &album).await {
+                        others.recorded.push(file);
+                    }
+                }
+                if !others.recorded.is_empty() {
+                    again.push(others);
+                }
+                continue;
+            }
+            if group.recorded.is_empty() || group.has_imported {
                 continue;
             }
             let mut releases: HashMap<Option<i64>, HashSet<i64>> = HashMap::new();
@@ -520,6 +548,7 @@ impl Pipeline {
                 let Some((Some(_), now)) = matched.remove(Path::new(&file.path)) else { continue };
                 let items = match now.items {
                     Ok(items) if now.rejections.is_empty() && !items.is_empty() => items,
+                    Ok(items) if is_loose(file) && whole(&items) == whole(&file.item_ids) => continue,
                     _ if !is_strange(file) => continue,
                     _ => {
                         self.drop_record(file, "it is of nothing the library has", result).await?;
@@ -527,7 +556,6 @@ impl Pipeline {
                         continue;
                     }
                 };
-                let whole = |items: &[i64]| items.first().and_then(|item| whole_above(&by_id, *item));
                 let is_same_album = whole(&items) == whole(&file.item_ids);
                 if items == file.item_ids || !(is_same_album || is_old(file)) {
                     continue;
