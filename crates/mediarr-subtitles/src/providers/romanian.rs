@@ -278,7 +278,9 @@ impl Provider for SubtitrariNoi {
             let page_link = anchor.and_then(|a| attr(a, "href")).unwrap_or_default();
             listed.push((
                 downloads,
-                Found::new("subtitrarinoi", index.to_string(), lang)
+                // The id is the download link: the place in the list says nothing about which
+                // subtitle it is.
+                Found::new("subtitrarinoi", href, lang)
                     .release(comments)
                     .link(page_link)
                     .uploader(uploader.trim().to_string())
@@ -430,7 +432,7 @@ impl Provider for Titrari {
                         listing_matches(video, &title, imdb.as_deref(), year, &comments, season_hit);
                     listed.push((
                         downloads,
-                        Found::new("titrari", format!("{}:{index}", lang.language.code2), *lang)
+                        Found::new("titrari", format!("{}:{href}", lang.language.code2), *lang)
                             .release(comments)
                             .link(page_link)
                             .uploader(uploader)
