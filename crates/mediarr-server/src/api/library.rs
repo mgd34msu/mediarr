@@ -14,6 +14,7 @@ use mediarr_core::media::library::{
 };
 use mediarr_core::paging::Paging;
 use mediarr_core::root_folders::UnmappedFolder;
+use mediarr_import::{Pipeline, Work};
 use mediarr_metadata::Gateway;
 
 use super::{ApiError, ApiResult, Body, Path, Query, answers};
@@ -219,6 +220,21 @@ pub(crate) async fn titles_to_change(
         .collect()
 }
 
+/// Changes what is known of a title while nothing else moves, renames, scans, deletes or imports
+/// its files: something being imported at the same time would be recorded where it does not lie,
+/// or not at all.
+async fn in_turn<T>(
+    core: &Core,
+    title_id: i64,
+    work: Work,
+    change: impl Future<Output = mediarr_core::Result<T>>,
+) -> mediarr_core::Result<T> {
+    match core.service::<Pipeline>() {
+        Some(pipeline) => pipeline.for_title(title_id, work, change).await,
+        None => change.await,
+    }
+}
+
 /// Which of the folders that no title uses are asked for, and whether with what they fit.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[serde(default, rename_all = "camelCase")]
@@ -414,7 +430,8 @@ pub async fn get_title(State(core): State<Core>, Path(id): Path<i64>) -> ApiResu
 
 /// Stops tracking a title.
 ///
-/// Its files are not touched.
+/// Its files are not touched. Answered with `409` while they are being moved, scanned, renamed
+/// or imported for longer than a moment.
 #[utoipa::path(
     delete,
     path = "/title/{id}",
@@ -425,11 +442,12 @@ pub async fn get_title(State(core): State<Core>, Path(id): Path<i64>) -> ApiResu
         (status = 204, description = "The title is no longer tracked"),
         answers::OtherSite,
         answers::NotFound,
+        answers::Conflict,
         answers::Internal
     )
 )]
 pub async fn delete_title(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
-    core.library().delete_title(id).await?;
+    in_turn(&core, id, Work::Deleting, core.library().delete_title(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -546,7 +564,8 @@ pub async fn add_items(
 /// Its name, where it lives, whether it is monitored, its settings and its tags can change;
 /// what is left out stays as it is. Nothing on disk is moved: giving a root folder or a
 /// folder tells the application where the version's folder is. The folder must lie inside a
-/// root folder of the title's media type.
+/// root folder of the title's media type. While files of the title are being moved, scanned,
+/// renamed or imported for longer than a moment, a change of the folder is answered with `409`.
 #[utoipa::path(
     put,
     path = "/version/{id}",
@@ -571,13 +590,22 @@ pub async fn update_version(
     Path(id): Path<i64>,
     Body(change): Body<VersionChange>,
 ) -> ApiResult<Version> {
-    Ok(Json(core.library().update_version(id, change).await?))
+    let place = change.folder.is_some() || change.root_folder_id.is_some();
+    let update = core.library().update_version(id, change);
+    let version = if place {
+        let (title, _) = core.library().version(id).await?;
+        in_turn(&core, title.id, Work::Changing, update).await?
+    } else {
+        update.await?
+    };
+    Ok(Json(version))
 }
 
 /// Stops tracking a version.
 ///
 /// Its files are not touched. A title's only version cannot be removed; delete the title
-/// instead.
+/// instead. Answered with `409` as well while files of the title are being moved, scanned,
+/// renamed or imported for longer than a moment.
 #[utoipa::path(
     delete,
     path = "/version/{id}",
@@ -593,7 +621,8 @@ pub async fn update_version(
     )
 )]
 pub async fn delete_version(State(core): State<Core>, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
-    core.library().delete_version(id).await?;
+    let (title, _) = core.library().version(id).await?;
+    in_turn(&core, title.id, Work::Deleting, core.library().delete_version(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
