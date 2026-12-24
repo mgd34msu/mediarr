@@ -7,13 +7,14 @@ import { formatDateTime, formatRuntime } from "@/lib/format";
 import { duration, imageSrc, metadataAlbumQuery, metadataMediaTypesQuery, metadataTitleQuery, pickImage, primaryId, staleNote } from "@/lib/metadata";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Badge, Banner, EmptyState } from "@/ui/feedback";
-import { Button } from "@/ui/Button";
+import { Button, buttonClass } from "@/ui/Button";
 import { Icon } from "@/ui/Icon";
 import { AddAlbumDialog } from "./AddAlbum";
 import { AddToLibraryDialog } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { Artwork } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
+import { useInLibrary } from "./useInLibrary";
 import { locale, t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
@@ -460,6 +461,9 @@ export function MetadataTitlePage() {
   const data = answer.data;
   const [adding, setAdding] = useState(false);
   usePageTitle(known && !type ? t("Not found") : (data?.movie?.title ?? data?.series?.title ?? data?.artist?.name ?? type?.titleLabel));
+  const library = useInLibrary(type?.id, data?.movie?.title ?? data?.series?.title ?? data?.artist?.name ?? "");
+  const found = data?.movie ?? data?.series ?? data?.artist;
+  const owned = found ? library.find(found.ids) : undefined;
 
   if (known && !type) return <NotFound />;
   if (!type) return <AreaUnknown types={types} />;
@@ -469,13 +473,18 @@ export function MetadataTitlePage() {
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <BackLink type={type} />
-        {data ? (
+        {owned !== undefined ? (
+          <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(owned) }} className={buttonClass("primary")}>
+            <Icon name="library" className="size-5" />
+            {t("In the library")}
+          </Link>
+        ) : data && !library.pending ? (
           <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
             {t("Add to the library")}
           </Button>
         ) : null}
       </div>
-      {adding && data ? (
+      {adding && data && owned === undefined ? (
         <AddToLibraryDialog type={type} source={source} id={id} name={data.movie?.title ?? data.series?.title ?? data.artist?.name ?? type.titleLabel} onClose={() => setAdding(false)} />
       ) : null}
       <QueryView query={answer} loading={t("Asking the providers about this {titleLabel}", { titleLabel: type.titleLabel.toLowerCase() })} failure={t("The {titleLabel} could not be loaded.", { titleLabel: type.titleLabel.toLowerCase() })}>
