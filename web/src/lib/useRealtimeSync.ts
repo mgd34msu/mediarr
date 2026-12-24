@@ -7,6 +7,9 @@ import { type ConnectionState, realtimeUrl, startRealtime } from "./realtime";
 /** How long announced changes are gathered before what they affect is read again. */
 const GATHER_MS = 500;
 
+// The version of the server the page was first connected to: the one whose code it runs.
+let loadedFrom: string | undefined;
+
 /** A search that goes out to the indexers is made when the person asks and at no other time. */
 function refreshes(query: Query): boolean {
   return query.meta?.onlyOnRequest !== true;
@@ -79,21 +82,31 @@ function gatherChanges(queryClient: QueryClient) {
   };
 }
 
+export interface RealtimeSync {
+  state: ConnectionState;
+  /** The server's version when it is not the one this page was loaded from. */
+  updatedTo: string | undefined;
+}
+
 /**
  * Keeps what the page shows in step with the server for as long as the component is mounted:
  * announced changes refresh the reads they affect, and anything that may have been missed
  * (every time the channel is opened, the first included) refreshes everything.
- * Returns the state of the connection.
  */
-export function useRealtimeSync(): ConnectionState {
+export function useRealtimeSync(): RealtimeSync {
   const queryClient = useQueryClient();
   const [state, setState] = useState<ConnectionState>("connecting");
+  const [updatedTo, setUpdatedTo] = useState<string>();
 
   useEffect(() => {
     const changes = gatherChanges(queryClient);
     const stop = startRealtime(realtimeUrl(window.location, urlBase()), {
       onChange: (change) => changes.changed(change.resource),
       onStale: (connected) => (connected ? changes.now() : changes.all()),
+      onHello: ({ version }) => {
+        loadedFrom ??= version;
+        setUpdatedTo(version === loadedFrom ? undefined : version);
+      },
       onState: setState,
     });
     return () => {
@@ -102,5 +115,5 @@ export function useRealtimeSync(): ConnectionState {
     };
   }, [queryClient]);
 
-  return state;
+  return { state, updatedTo };
 }

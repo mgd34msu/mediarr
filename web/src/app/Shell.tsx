@@ -100,6 +100,19 @@ function Connection({ state }: { state: ConnectionState }) {
   );
 }
 
+/** The server was updated under this page: what it runs is the old interface. Reloading is left to the person, who may be in the middle of something. */
+function Updated({ version }: { version: string | undefined }) {
+  if (version === undefined) return null;
+  return (
+    <p role="status" className="flex flex-wrap items-center justify-center gap-3 bg-accent/15 px-4 py-2 text-center text-sm" data-testid="updated-notice">
+      <span>{t("Mediarr is now version {version}. Reload the page to use it.", { version })}</span>
+      <Button icon="refresh" onClick={() => window.location.reload()}>
+        {t("Reload")}
+      </Button>
+    </p>
+  );
+}
+
 /** The dot on an icon that says something needs attention, where there is no room for the count. */
 function AttentionDot({ issues, className }: { issues: Health; className?: string }) {
   const level = issues === null ? null : worst(issues);
@@ -403,7 +416,7 @@ function ShellProblems({ reads }: { reads: ShellRead[] }) {
 
 /** The frame around every page: navigation, and what is true wherever one is. */
 export function Shell() {
-  const connection = useRealtimeSync();
+  const { state: connection, updatedTo } = useRealtimeSync();
   const me = useMe();
   const admin = hasAny(me.user.permissions, "MANAGE_SETTINGS");
   const status = useQuery(statusQuery());
@@ -503,6 +516,7 @@ export function Shell() {
             </p>
           ) : null}
           <Connection state={connection} />
+          <Updated version={updatedTo} />
           <div className="mx-auto w-full max-w-6xl px-4 pt-6 pb-28 sm:px-6 md:pb-10" data-testid="page">
             <Outlet />
           </div>
