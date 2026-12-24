@@ -49061,7 +49061,8 @@
           "failingSince",
           "lastFailure",
           "disabledTill",
-          "lastError"
+          "lastError",
+          "incomplete"
         ],
         "properties": {
           "lastSync": {
@@ -49100,6 +49101,13 @@
               "string",
               "null"
             ]
+          },
+          "incomplete": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the titles that are known of the list are not all it holds, when they are not.\nUntil they are, titles of the library are not handled as being on no list."
           }
         }
       },
@@ -49254,7 +49262,8 @@
           "id",
           "label",
           "kind",
-          "monitorOptions"
+          "monitorOptions",
+          "addFields"
         ],
         "properties": {
           "id": {
@@ -49271,6 +49280,13 @@
             "items": {
               "$ref": "#/components/schemas/ImportListMonitorOption"
             }
+          },
+          "addFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListField"
+            },
+            "description": "Settings its lists have besides those of a version; their values go into `versionData`."
           }
         }
       },
@@ -60475,7 +60491,7 @@
           },
           "all": {
             "type": "boolean",
-            "description": "Also the answers that are still within their time; only the ones past it when false."
+            "description": "Every answer; when false only the ones past their time that were used lately."
           }
         },
         "additionalProperties": false
@@ -66606,12 +66622,20 @@
         "description": "Title and overview in one language.",
         "required": [
           "language",
+          "region",
           "title",
           "overview"
         ],
         "properties": {
           "language": {
             "type": "string"
+          },
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO 3166 code of the country the language is of, where a provider tells variants apart:\nPortuguese of Brazil and of Portugal."
           },
           "title": {
             "type": [
@@ -66688,6 +66712,14 @@
               "type": "string"
             },
             "description": "Keys of the plan items to apply, with what they require; all of them when empty."
+          },
+          "previewedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "`generatedAt` of the preview these were chosen from. When given, nothing is applied\nunless a sync would still change exactly what that preview showed."
           }
         },
         "additionalProperties": false
@@ -67518,7 +67550,7 @@
           },
           "deleteRemovedFormats": {
             "type": "boolean",
-            "description": "Custom formats the sync created and no picked profile uses any more are deleted.",
+            "description": "Custom formats the sync created and no picked profile uses any more are deleted, when\nno quality profile scores them and they were not changed in Mediarr.",
             "default": true
           },
           "notify": {

@@ -10590,6 +10590,11 @@ export interface components {
              */
             disabledTill: string | null;
             lastError: string | null;
+            /**
+             * @description Why the titles that are known of the list are not all it holds, when they are not.
+             *     Until they are, titles of the library are not handled as being on no list.
+             */
+            incomplete: string | null;
         };
         /** @description Ids of import lists. */
         ImportListIds: {
@@ -10655,6 +10660,8 @@ export interface components {
             label: string;
             kind: components["schemas"]["ImportListMediaKind"];
             monitorOptions: components["schemas"]["ImportListMonitorOption"][];
+            /** @description Settings its lists have besides those of a version; their values go into `versionData`. */
+            addFields: components["schemas"]["ListField"][];
         };
         /** @description One thing that can be monitored of a title a list adds. */
         ImportListMonitorOption: {
@@ -14732,7 +14739,7 @@ export interface components {
         RefreshRequest: {
             /** @description Only the answers of this provider; of every provider when left out. */
             provider?: string | null;
-            /** @description Also the answers that are still within their time; only the ones past it when false. */
+            /** @description Every answer; when false only the ones past their time that were used lately. */
             all?: boolean;
         };
         /** @description One edition of an album. */
@@ -17167,6 +17174,11 @@ export interface components {
         /** @description Title and overview in one language. */
         Translation: {
             language: string;
+            /**
+             * @description ISO 3166 code of the country the language is of, where a provider tells variants apart:
+             *     Portuguese of Brazil and of Portugal.
+             */
+            region: string | null;
             title: string | null;
             overview: string | null;
         };
@@ -17190,6 +17202,12 @@ export interface components {
         TrashApplyRequest: {
             /** @description Keys of the plan items to apply, with what they require; all of them when empty. */
             keys?: string[];
+            /**
+             * Format: date-time
+             * @description `generatedAt` of the preview these were chosen from. When given, nothing is applied
+             *     unless a sync would still change exactly what that preview showed.
+             */
+            previewedAt?: string | null;
         };
         /** @description What the guide offers for one media type. */
         TrashCatalog: {
@@ -17464,7 +17482,8 @@ export interface components {
              */
             keepLocalEdits: boolean;
             /**
-             * @description Custom formats the sync created and no picked profile uses any more are deleted.
+             * @description Custom formats the sync created and no picked profile uses any more are deleted, when
+             *     no quality profile scores them and they were not changed in Mediarr.
              * @default true
              */
             deleteRemovedFormats: boolean;
