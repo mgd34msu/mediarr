@@ -73,6 +73,15 @@ fn doubtful(encoding: &'static Encoding, bytes: &[u8]) -> Option<usize> {
     (strange * 200 <= text.chars().count().max(1)).then_some(strange)
 }
 
+/// Whether most of what `bytes` give beyond ASCII is half-width katakana, which subtitles
+/// hardly use: Japanese in EUC-JP reads as Shift_JIS that way.
+fn mostly_half_width(encoding: &'static Encoding, bytes: &[u8]) -> bool {
+    let (text, _, _) = encoding.decode(bytes);
+    let beyond = text.chars().filter(|c| !c.is_ascii());
+    let half = beyond.clone().filter(|c| ('\u{ff61}'..='\u{ff9f}').contains(c)).count();
+    half * 2 > beyond.count()
+}
+
 /// The encoding of a subtitle's bytes. `language` steers the guess.
 pub fn guess(bytes: &[u8], language: Option<&Language>) -> &'static Encoding {
     if let Some((encoding, _)) = Encoding::for_bom(bytes) {
@@ -99,7 +108,7 @@ pub fn guess(bytes: &[u8], language: Option<&Language>) -> &'static Encoding {
         .iter()
         .filter_map(|label| Encoding::for_label(label.as_bytes()))
         .filter_map(|encoding| Some((doubtful(encoding, bytes)?, encoding)))
-        .min_by_key(|(strange, _)| *strange);
+        .min_by_key(|(strange, encoding)| (mostly_half_width(encoding, bytes), *strange));
     if let Some((_, encoding)) = fitting {
         return encoding;
     }
