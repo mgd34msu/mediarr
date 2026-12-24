@@ -1045,9 +1045,14 @@ impl Subtitles {
         Ok((out, skipped))
     }
 
-    /// Asks the providers for a video in some languages. Failures are recorded (and throttle
-    /// the provider) and named in the answers.
-    pub(crate) async fn search_providers(&self, video: &Video, languages: &[SubLang]) -> Result<Answers> {
+    /// Asks the providers for a media file's video in some languages. Failures are recorded (and
+    /// throttle the provider) and named in the answers.
+    pub(crate) async fn search_providers(
+        &self,
+        media: &SubtitleMedia,
+        video: &Video,
+        languages: &[SubLang],
+    ) -> Result<Answers> {
         let settings = self.settings();
         let (usable, paused) = self.usable(video.kind).await?;
         let asks = |info: &providers::ProviderInfo, l: &SubLang| {
@@ -1061,6 +1066,9 @@ impl Subtitles {
             Reached::Nobody
         };
         let mut video = video.clone();
+        if reached == Reached::Asked {
+            video.info_url = self.inner.files.info_url(media).await;
+        }
         let strm = video.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("strm"));
         if usable.iter().any(|(p, _)| p.info().integration == Some("anidb")) {
             // AniDB itself is only asked when the user turned it on.
@@ -1305,7 +1313,7 @@ impl Subtitles {
         if languages.is_empty() {
             return Ok((Vec::new(), Reached::NothingMissing));
         }
-        let Answers { found, failures, reached, .. } = self.search_providers(video, &languages).await?;
+        let Answers { found, failures, reached, .. } = self.search_providers(media, video, &languages).await?;
         // Nobody looked, so there is nothing to translate in a provider's place either.
         if reached == Reached::AllPaused {
             return Ok((Vec::new(), reached));
@@ -1872,7 +1880,7 @@ impl Subtitles {
         }
         let video = Video::from_media(&media, settings.use_scene_name);
         let Answers { found, failures, paused: throttled, .. } =
-            self.search_providers(&video, &asked).await?;
+            self.search_providers(&media, &video, &asked).await?;
         let movie = video.is_movie();
         let without_hash_max = settings.scores.max_score(movie);
         let names: HashMap<&'static str, &'static str> =

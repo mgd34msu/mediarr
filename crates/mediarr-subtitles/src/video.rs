@@ -71,7 +71,7 @@ pub struct Video {
     pub hashes: BTreeMap<&'static str, String>,
     /// The release name the file was downloaded as.
     pub scene_name: Option<String>,
-    /// The indexer's page of that release.
+    /// The indexer's page of that release, where the providers are asked.
     pub info_url: Option<String>,
     pub is_anime: bool,
 }
@@ -214,7 +214,7 @@ impl Video {
             audio_languages: media.audio_languages.iter().filter_map(|l| Language::parse(l)).collect(),
             hashes: BTreeMap::new(),
             scene_name: media.scene_name.clone(),
-            info_url: media.info_url.clone(),
+            info_url: None,
             season_episodes: media.season_episodes,
             is_anime: media.is_anime,
         }
