@@ -24,6 +24,10 @@ let active = "en";
 // Each language but English is a file of its own, fetched only by those who read it.
 const catalogues = import.meta.glob<Record<string, string>>(["../i18n/*.json", "!../i18n/en.json"], { import: "default" });
 
+// Values that say which one and not how many: a port, a record's number, a season, a year. A
+// thousands separator would make them wrong ("port 7,878", "Season 2,024").
+const NAMING = new Set(["number", "season", "episode", "id", "tagId", "port", "year", "start", "end", "status"]);
+
 /** The message for `key` in the language in use, with `values` put in place. */
 export function t(key: MessageKey, values?: MessageValues): string {
   const text = messages[key] || english[key] || key;
@@ -31,7 +35,8 @@ export function t(key: MessageKey, values?: MessageValues): string {
   return text.replace(/\{([A-Za-z0-9_]+)\}/g, (whole, name: string) => {
     const value = values[name];
     if (!(name in values)) return whole;
-    return typeof value === "number" ? formatNumber(value) : (value ?? "");
+    if (typeof value !== "number") return value ?? "";
+    return NAMING.has(name) ? String(value) : formatNumber(value);
   });
 }
 
