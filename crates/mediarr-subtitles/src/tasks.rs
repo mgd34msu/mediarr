@@ -287,7 +287,7 @@ impl HealthCheck for ToolsCheck {
     }
 
     fn triggers(&self) -> Vec<&'static str> {
-        vec!["settings"]
+        vec!["settings/subtitles"]
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
