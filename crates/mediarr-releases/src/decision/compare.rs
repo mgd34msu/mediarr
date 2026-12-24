@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use mediarr_indexers::model::Protocol;
 
 use super::specs::year_score;
-use super::{Decision, DecisionContext, SeriesType};
+use super::{Candidate, Decision, DecisionContext, SeriesType};
 use crate::custom_formats::indexer_flag_bits;
 use crate::kind::ReleaseKind;
 use crate::quality::ProperDownloadType;
@@ -110,6 +110,21 @@ fn age_if_usenet(ctx: &DecisionContext, x: &Decision, y: &Decision) -> Ordering 
     cmp_f64(age_score(ctx, x), age_score(ctx, y))
 }
 
+/// The minutes a film's or a series' release holds, which the preferred size is per: those of
+/// all its episodes together, so that a season pack is not measured against one of them.
+fn minutes(ctx: &DecisionContext, c: &Candidate) -> i64 {
+    let usual = ctx.target.runtime;
+    if c.item_ids.is_empty() {
+        return i64::from(usual);
+    }
+    ctx.target
+        .items
+        .iter()
+        .filter(|i| c.item_ids.contains(&i.id))
+        .map(|i| i64::from(if i.runtime > 0 { i.runtime } else { usual }))
+        .sum()
+}
+
 /// The size's closeness to the preferred size (negative distance), else the size itself.
 fn size_score(ctx: &DecisionContext, d: &Decision) -> i64 {
     let c = &d.candidate;
@@ -128,7 +143,7 @@ fn size_score(ctx: &DecisionContext, d: &Decision) -> i64 {
             }
         }
         _ => {
-            let runtime = i64::from(ctx.target.runtime);
+            let runtime = minutes(ctx, c);
             match preferred {
                 Some(p) if runtime > 0 => {
                     let wanted = runtime.saturating_mul((p * MEGABYTE as f64) as i64);
