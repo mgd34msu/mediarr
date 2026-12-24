@@ -686,10 +686,68 @@ pub async fn answer_panics(request: axum::extract::Request, next: axum::middlewa
     }
 }
 
-/// A JSON request body; anything that does not fit is answered in the API's error shape.
-#[derive(Debug, FromRequest)]
-#[from_request(via(Json), rejection(ApiError))]
+/// A JSON request body; anything that does not fit is answered in the API's error shape. A
+/// body that carries the escape `\u0000`, which stands for a NUL, is refused before it is
+/// parsed: a NUL is never meaningful in the text the API takes, and not every database can
+/// store one, so it is bad input rather than a fault inside.
+#[derive(Debug)]
 pub struct Body<T>(pub T);
+
+impl<T, S> FromRequest<S> for Body<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(request: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+        // Buffer the body under the size limit it already carries in the request, then hand the
+        // same bytes to `Json`: the content type is still checked and the same error shapes come
+        // back, with only the NUL check added in between. The headers are kept for `Json` because
+        // reading the bytes consumes the request.
+        let (parts, body) = request.into_parts();
+        let headers = parts.headers.clone();
+        let bytes = axum::body::Bytes::from_request(axum::extract::Request::from_parts(parts, body), state)
+            .await
+            .map_err(|rejection| {
+                let status = rejection.status();
+                let message = if status == StatusCode::PAYLOAD_TOO_LARGE {
+                    "what was sent is larger than the 2 MB taken here".to_string()
+                } else {
+                    rejection.body_text()
+                };
+                ApiError { status, code: "invalid", message }
+            })?;
+        if has_nul_escape(&bytes) {
+            return Err(ApiError::invalid("a value in the request holds a character that cannot be stored"));
+        }
+        let mut rebuilt = axum::extract::Request::new(axum::body::Body::from(bytes));
+        *rebuilt.headers_mut() = headers;
+        // The size limit was already applied while buffering, so it is turned off here; otherwise
+        // `Json` would read the bytes through the 2 MB default again and could refuse a body a
+        // larger per-route limit had just allowed.
+        axum::extract::DefaultBodyLimit::disable().apply(&mut rebuilt);
+        let Json(value) = Json::<T>::from_request(rebuilt, state).await?;
+        Ok(Self(value))
+    }
+}
+
+/// Whether a JSON text holds the escape `\u0000`, which decodes to a NUL. The `u0000` is an
+/// escape only when the backslash before it introduces one, that is when the run of backslashes
+/// ending just before it has an odd length; an even run is literal backslashes followed by the
+/// letters `u0000`.
+fn has_nul_escape(bytes: &[u8]) -> bool {
+    let mut from = 0;
+    while let Some(offset) = bytes[from..].windows(5).position(|window| window == b"u0000") {
+        let at = from + offset;
+        let backslashes = bytes[..at].iter().rev().take_while(|&&byte| byte == b'\\').count();
+        if backslashes % 2 == 1 {
+            return true;
+        }
+        from = at + 5;
+    }
+    false
+}
 
 impl From<JsonRejection> for ApiError {
     fn from(rejection: JsonRejection) -> Self {
@@ -703,10 +761,30 @@ impl From<JsonRejection> for ApiError {
     }
 }
 
-/// Query parameters; anything that does not fit is answered in the API's error shape.
-#[derive(Debug, FromRequestParts)]
-#[from_request(via(axum::extract::Query), rejection(ApiError))]
+/// Query parameters; anything that does not fit is answered in the API's error shape. A query
+/// that percent-encodes a NUL (`%00`) is refused as bad input: a NUL is never meaningful here,
+/// and not every database can store one.
+#[derive(Debug)]
 pub struct Query<T>(pub T);
+
+impl<T, S> FromRequestParts<S> for Query<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        if parts.uri.query().is_some_and(|query| query.contains("%00")) {
+            return Err(ApiError::invalid("a value in the request holds a character that cannot be stored"));
+        }
+        let axum::extract::Query(value) = axum::extract::Query::<T>::from_request_parts(parts, state).await?;
+        Ok(Self(value))
+    }
+}
 
 impl From<QueryRejection> for ApiError {
     fn from(rejection: QueryRejection) -> Self {
@@ -714,10 +792,30 @@ impl From<QueryRejection> for ApiError {
     }
 }
 
-/// A path parameter; one that does not parse names something that does not exist.
-#[derive(Debug, FromRequestParts)]
-#[from_request(via(axum::extract::Path), rejection(ApiError))]
+/// A path parameter; one that does not parse names something that does not exist. A path that
+/// percent-encodes a NUL (`%00`) is refused as bad input: a NUL is never meaningful here, and
+/// not every database can store one.
+#[derive(Debug)]
 pub struct Path<T>(pub T);
+
+impl<T, S> FromRequestParts<S> for Path<T>
+where
+    T: serde::de::DeserializeOwned + Send,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        if parts.uri.path().contains("%00") {
+            return Err(ApiError::invalid("a value in the request holds a character that cannot be stored"));
+        }
+        let axum::extract::Path(value) = axum::extract::Path::<T>::from_request_parts(parts, state).await?;
+        Ok(Self(value))
+    }
+}
 
 impl From<PathRejection> for ApiError {
     fn from(_: PathRejection) -> Self {
