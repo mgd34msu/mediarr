@@ -192,6 +192,24 @@ impl Users {
         Ok(row)
     }
 
+    /// The single account that holds this email address, or `None`. Two accounts must never
+    /// share an address; should a database that predates that rule hold duplicates, this
+    /// refuses rather than reset, sign in or link whichever row the engine returned first.
+    pub(crate) async fn user_by_email(&self, email: &str) -> Result<Option<user::Model>> {
+        let key = username_key(email);
+        let mut rows = user::Entity::find()
+            .filter(user::Column::EmailKey.eq(key))
+            .order_by_asc(user::Column::Id)
+            .all(self.conn())
+            .await?;
+        if rows.len() > 1 {
+            return Err(Error::conflict(
+                "more than one account has this email address; ask an administrator to resolve it",
+            ));
+        }
+        Ok(rows.pop())
+    }
+
     async fn by_api_key(&self, key: &str) -> Result<Identity> {
         let hash = crypto::digest(key.trim());
         let Some(row) =
@@ -522,10 +540,7 @@ impl Users {
                 }
                 if let Some(email) = account.email.as_deref() {
                     // A user made here with the same email takes the Plex account on.
-                    let key = username_key(email);
-                    if let Some(row) =
-                        user::Entity::find().filter(user::Column::EmailKey.eq(key)).one(self.conn()).await?
-                    {
+                    if let Some(row) = self.user_by_email(email).await? {
                         let row = Self::usable(row)?;
                         if !row.is_owner {
                             self.plex_access(&token).await?;

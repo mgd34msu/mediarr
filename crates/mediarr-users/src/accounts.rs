@@ -179,6 +179,17 @@ impl Users {
         Self::may_set_password(by, &row)
     }
 
+    /// Whether an account other than `except` already holds the email with this key. Two
+    /// accounts must never share an address: a password reset, Plex or single sign-on by email
+    /// would otherwise act on whichever account the engine returned first.
+    async fn email_in_use(&self, key: &str, except: Option<i64>) -> Result<bool> {
+        let mut query = user::Entity::find().filter(user::Column::EmailKey.eq(key.to_string()));
+        if let Some(id) = except {
+            query = query.filter(user::Column::Id.ne(id));
+        }
+        Ok(query.one(self.conn()).await?.is_some())
+    }
+
     pub async fn create_user(&self, input: UserCreate, by: &Identity) -> Result<UserDetail> {
         self.core().events().allow_change()?;
         check_username(input.username.trim())?;
@@ -188,6 +199,12 @@ impl Users {
             .await?;
         if taken.is_some() {
             return Err(Error::conflict(format!("the user name {} is taken", input.username.trim())));
+        }
+        if let Some(email) = input.email.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+            check_email(email)?;
+            if self.email_in_use(&mediarr_core::text::id_key(email), None).await? {
+                return Err(Error::conflict("another account already has this email address"));
+            }
         }
         // A chosen permission set must be one the creator may grant; the installation's default,
         // configured by an administrator, is taken as it is when the creator makes no choice.
@@ -255,6 +272,9 @@ impl Users {
                 Self::may_take_over(by, &row, "change the email of")?;
                 if !email.is_empty() {
                     check_email(email)?;
+                    if self.email_in_use(key.as_deref().unwrap_or_default(), Some(id)).await? {
+                        return Err(Error::conflict("another account already has this email address"));
+                    }
                 }
             }
             active.email = Set((!email.is_empty()).then(|| email.to_string()));
@@ -357,6 +377,7 @@ impl Users {
         if !me.has(permissions::MANAGE_USERS) {
             preferences.quotas = Self::preferences_of(&row).quotas;
         }
+        let stored_email_key = row.email_key.clone();
         let mut active: user::ActiveModel = row.into();
         if let Some(name) = change.display_name {
             let name = name.trim();
@@ -366,14 +387,16 @@ impl Users {
             active.display_name = Set((!name.is_empty()).then(|| name.to_string()));
         }
         if let Some(email) = change.email.as_deref().map(str::trim) {
-            if email.is_empty() {
-                active.email = Set(None);
-                active.email_key = Set(None);
-            } else {
+            let key = (!email.is_empty()).then(|| mediarr_core::text::id_key(email));
+            if key.as_deref() != stored_email_key.as_deref() && !email.is_empty() {
                 check_email(email)?;
-                active.email = Set(Some(email.to_string()));
-                active.email_key = Set(Some(mediarr_core::text::id_key(email)));
+                // Two accounts must never share an address; one must not take another's.
+                if self.email_in_use(key.as_deref().unwrap_or_default(), Some(me.id())).await? {
+                    return Err(Error::conflict("another account already has this email address"));
+                }
             }
+            active.email = Set((!email.is_empty()).then(|| email.to_string()));
+            active.email_key = Set(key);
         }
         active.settings = Set(serde_json::to_value(&preferences).unwrap_or_default());
         active.updated_at = Set(mediarr_db::now());

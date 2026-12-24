@@ -18,7 +18,7 @@ use mediarr_http::{HttpClient, ReadAllowlist, Request};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::auth::{ClientInfo, NewUser, SignedIn, username_key};
+use crate::auth::{ClientInfo, NewUser, SignedIn};
 use crate::crypto;
 use crate::entity::user;
 use crate::error::{Error, Result};
@@ -676,10 +676,7 @@ impl Users {
             return Self::usable(row);
         }
         if let Some(email) = email
-            && let Some(row) = user::Entity::find()
-                .filter(user::Column::EmailKey.eq(username_key(email)))
-                .one(self.conn())
-                .await?
+            && let Some(row) = self.user_by_email(email).await?
         {
             if row.oidc_subject.as_deref().is_some_and(|other| other != link) {
                 return Err(Error::Forbidden(format!(
