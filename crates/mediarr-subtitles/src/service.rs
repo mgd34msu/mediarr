@@ -11,7 +11,7 @@ use mediarr_core::commands::{Priority, Status, Trigger};
 use mediarr_core::entity::item;
 use mediarr_core::events::Action;
 use mediarr_core::paging::{Page, Paging};
-use mediarr_db::sea_orm::sea_query::Expr;
+use mediarr_db::sea_orm::sea_query::{Expr, OnConflict};
 use mediarr_db::sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
@@ -797,8 +797,8 @@ impl Subtitles {
         Ok(rows.into_iter().map(|row| (row.title_id, row.profile_id)).collect())
     }
 
-    /// Chooses the profiles of many titles at once, such as those they had in another program.
-    /// None of them may have one chosen already.
+    /// Chooses the profiles of many titles at once, such as those they had in another program,
+    /// in place of what was chosen for them before.
     pub async fn choose_profiles(&self, chosen: &BTreeMap<i64, Option<i64>>) -> Result<()> {
         self.inner.core.events().allow_change()?;
         let rows: Vec<title_profile::ActiveModel> = chosen
@@ -810,6 +810,11 @@ impl Subtitles {
             .collect();
         for rows in rows.chunks(500) {
             title_profile::Entity::insert_many(rows.to_vec())
+                .on_conflict(
+                    OnConflict::column(title_profile::Column::TitleId)
+                        .update_column(title_profile::Column::ProfileId)
+                        .to_owned(),
+                )
                 .exec_without_returning(self.db().conn())
                 .await?;
         }
