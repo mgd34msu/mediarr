@@ -30,6 +30,7 @@ use mediarr_releases::naming::build_folder_name;
 use mediarr_releases::service::Releases;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 use utoipa::ToSchema;
 
 use crate::profiles::{MetadataProfile, MetadataProfiles};
@@ -160,6 +161,27 @@ fn chosen_versions<'a>(title: &'a Title, change: &'a EditorChange) -> impl Itera
                 None => default == Some(version.id),
             }
     })
+}
+
+fn of_music(root: RootFolder) -> Result<RootFolder> {
+    if root.media_type != MEDIA_TYPE {
+        return Err(Error::invalid("that root folder is not for music"));
+    }
+    Ok(root)
+}
+
+/// The artists MusicBrainz finds for the name of a folder; none when it could not be asked.
+async fn artists_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
+    let term = folder.replace(['.', '_'], " ");
+    let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
+    let query = Query { term, year: None, scope: Scope::Title, artist: None, limit: 10 };
+    match gateway.search(MEDIA_TYPE, &query).await {
+        Ok((matches, _)) => matches,
+        Err(error) => {
+            tracing::debug!(%folder, %error, "no artist could be looked up for a folder");
+            Vec::new()
+        }
+    }
 }
 
 /// The first of those that failed, each with its reason, for the answer to a person.
@@ -400,6 +422,10 @@ enum Covers {
 /// After so many albums in a row nobody answered for, it is not the albums. One alone says
 /// nothing: the archive has albums it cannot answer for.
 const UNANSWERED_COVERS: u32 = 5;
+
+/// Folders looked up side by side: MusicBrainz often takes longer to answer than the second
+/// after which it may be asked again. More would only keep a person's search waiting behind them.
+const LOOKUPS_AT_ONCE: usize = 3;
 
 /// Artists of a bulk change that are read and written together.
 const CHANGED_AT_ONCE: usize = 200;
@@ -2150,14 +2176,9 @@ impl ArtistService {
     /// The folders of a root folder no artist uses, not looked up yet: there at once, however
     /// many they are. [`Self::look_up_folders`] then finds the artists, a few folders at a time.
     pub async fn unmapped_folders(&self, root_folder_id: i64) -> Result<Vec<ImportCandidate>> {
-        self.music_root(root_folder_id).await?;
-        let listed = self.core.root_folders().list_with(Some(MEDIA_TYPE), true).await?;
-        let folders = listed
-            .into_iter()
-            .find(|r| r.id == root_folder_id)
-            .map(|r| r.unmapped_folders)
-            .unwrap_or_default();
-        Ok(folders
+        let root = of_music(self.core.root_folders().get(root_folder_id).await?)?;
+        Ok(root
+            .unmapped_folders
             .into_iter()
             .map(|f| ImportCandidate {
                 name: f.name,
@@ -2176,43 +2197,43 @@ impl ArtistService {
         names: &[String],
     ) -> Result<Vec<ImportCandidate>> {
         let root = self.music_root(root_folder_id).await?;
+        if let Some(name) = names.iter().find(|name| Path::new(name).file_name() != Some(name.as_ref())) {
+            return Err(Error::invalid(format!("{name:?} is not the name of a folder")));
+        }
         let gateway = self.gateway()?;
         let links = self.core.library().links_of(MEDIA_TYPE, "musicbrainz").await?;
-        let mut out = Vec::new();
-        for name in names {
-            if Path::new(name).file_name() != Some(name.as_ref()) {
-                return Err(Error::invalid(format!("{name:?} is not the name of a folder")));
+        let mut waiting = names.iter().cloned().enumerate();
+        let mut running = JoinSet::new();
+        let mut found = Vec::new();
+        loop {
+            while running.len() < LOOKUPS_AT_ONCE
+                && let Some((place, name)) = waiting.next()
+            {
+                let gateway = gateway.clone();
+                running.spawn(async move { (place, artists_named(&gateway, &name).await, name) });
             }
-            let term = name.replace(['.', '_'], " ");
-            let term = term.split_whitespace().collect::<Vec<_>>().join(" ");
-            let matches = gateway
-                .search(MEDIA_TYPE, &Query { term, year: None, scope: Scope::Title, artist: None, limit: 10 })
-                .await
-                .map(|(h, _)| h)
-                .unwrap_or_else(|error| {
-                    tracing::debug!(folder = %name, %error, "no artist could be looked up for a folder");
-                    Vec::new()
-                });
-            let existing_title_id = matches
-                .first()
-                .and_then(|hit| hit.ids.get("musicbrainz"))
-                .and_then(|id| links.get(id).copied());
-            out.push(ImportCandidate {
-                name: name.clone(),
-                path: Path::new(&root.path).join(name).display().to_string(),
-                matches,
-                existing_title_id,
-            });
+            match running.join_next().await {
+                Some(done) => found.push(done.map_err(|e| Error::Internal(e.to_string()))?),
+                None => break,
+            }
         }
-        Ok(out)
+        found.sort_by_key(|(place, ..)| *place);
+        Ok(found
+            .into_iter()
+            .map(|(_, matches, name)| ImportCandidate {
+                path: Path::new(&root.path).join(&name).display().to_string(),
+                existing_title_id: matches
+                    .first()
+                    .and_then(|hit| hit.ids.get("musicbrainz"))
+                    .and_then(|id| links.get(id).copied()),
+                name,
+                matches,
+            })
+            .collect())
     }
 
     async fn music_root(&self, id: i64) -> Result<RootFolder> {
-        let root = self.core.root_folders().get_without_unmapped(id).await?;
-        if root.media_type != MEDIA_TYPE {
-            return Err(Error::invalid("that root folder is not for music"));
-        }
-        Ok(root)
+        of_music(self.core.root_folders().get_without_unmapped(id).await?)
     }
 
     /// The folders of a root folder no artist uses, each with the artists its name fits.
