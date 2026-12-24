@@ -12,7 +12,8 @@ use std::sync::{Arc, LazyLock};
 use chrono::{DateTime, Utc};
 use mediarr_core::Core;
 use mediarr_core::files::MediaFile;
-use mediarr_core::media::library::{Title, TitleDetail, Version};
+use mediarr_core::media::folders::names_apart;
+use mediarr_core::media::library::{Item, Title, TitleDetail, Version, clean_folder_name};
 use mediarr_import::local::{LocalFile, Rejection};
 use mediarr_import::{GroupContext, GroupImport, Identified, MediaImport};
 use mediarr_releases::ReleaseKind;
@@ -512,6 +513,34 @@ impl GroupImport for MusicImport {
         if let Err(error) = crate::retag::write_file(&self.core, &detail, file).await {
             tracing::warn!(file = %file.path, %error, "the tags of an imported file could not be written");
         }
+    }
+
+    /// `Album (2005)`, and in it `CD 02` for the second of several discs.
+    fn folder_apart(&self, detail: &TitleDetail, items: &[i64]) -> Option<String> {
+        let track = detail.items.iter().find(|item| items.first() == Some(&item.id))?;
+        let (album, release) = data::album_of_track(detail, track)?;
+        let named = |album: &Item| {
+            let name = clean_folder_name(&album.name);
+            match data::release_date(album) {
+                Some(date) => {
+                    let [with_year, _] = names_apart(&name, &date.format("%Y").to_string());
+                    with_year
+                }
+                None => name,
+            }
+        };
+        let mut folder = named(album);
+        // A single can have the name and the year of its album.
+        let is_shared = data::albums(detail).into_iter().any(|a| a.id != album.id && named(a) == folder);
+        if is_shared {
+            let which = data::text(&album.data, "albumType").unwrap_or_else(|| album.id.to_string());
+            let [_, with_type] = names_apart(&folder, &which);
+            folder = with_type;
+        }
+        if data::naming_media(release).len() > 1 {
+            folder = format!("{folder}/CD {:02}", data::medium_of(track));
+        }
+        Some(folder)
     }
 }
 
