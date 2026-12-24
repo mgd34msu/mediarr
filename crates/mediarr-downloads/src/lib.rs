@@ -31,6 +31,7 @@ pub mod grab;
 pub mod health;
 pub mod import;
 pub mod mappings;
+mod matching;
 pub mod migrations;
 pub mod model;
 pub mod paths;

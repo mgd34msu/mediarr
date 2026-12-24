@@ -27,7 +27,7 @@ use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::events::Action;
 use mediarr_core::paging::{Page, Paging};
 use mediarr_db::sea_orm::ActiveValue::Set;
-use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
+use mediarr_db::sea_orm::ActiveModelTrait;
 
 use crate::blocklist::{Block, title_names};
 use crate::clients::DownloadClient;
@@ -39,9 +39,6 @@ use crate::paths;
 use crate::service::Downloads;
 use crate::settings::DownloadHandling;
 use crate::store::Stored;
-
-/// Grabs older than this are not matched to downloads any more.
-const GRAB_MEMORY_DAYS: i64 = 180;
 
 /// How long a grabbed download is followed without its client listing it. Some clients take a
 /// moment to show what they were sent.
@@ -601,12 +598,7 @@ impl Downloads {
         let id = stored.row.id;
         // Nothing else changes the entries or their grabs until the answer is taken in.
         let _book = self.inner.book.lock().await;
-        let since = mediarr_db::now() - Duration::days(GRAB_MEMORY_DAYS);
-        let grabs = grab::Entity::find()
-            .filter(grab::Column::ClientId.eq(id))
-            .filter(grab::Column::GrabbedAt.gt(since))
-            .all(self.inner.db.conn())
-            .await?;
+        let grabs = self.grabs_of(stored, &items).await?;
         let (previous, gone) = {
             let mut tracker = self.inner.tracker.lock().await;
             tracker.gone.retain(|(client, _), at| *client != id || *at >= listing);
@@ -636,12 +628,7 @@ impl Downloads {
             }
             // Looked up at every check: the grab may have been recorded after the download was
             // first seen, or the same release was grabbed once more.
-            let row = grabs
-                .iter()
-                .filter(|g| {
-                    g.download_id.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(&item.download_id))
-                })
-                .max_by_key(|g| (g.grabbed_at, g.id));
+            let row = grabs.get(&key).and_then(|rows| rows.iter().max_by_key(|g| (g.grabbed_at, g.id)));
             let mut tracked = match (before, row) {
                 (Some(before), None) => before.seen(stored, item),
                 (Some(before), Some(row)) if before.comes_from(row.id) => before.seen(stored, item),

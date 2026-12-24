@@ -16,7 +16,7 @@ pub const PROCESS: &str = "ProcessMonitoredDownloads";
 /// How long after a grab the clients are asked about it. Grabs close together share one check.
 const AFTER_GRAB: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// How long finished grabs are kept.
+/// How long finished grabs are kept after they ended and were last seen in their client.
 const KEEP_FINISHED_DAYS: i64 = 180;
 
 /// Asks the clients about Mediarr's downloads. Finished and failed ones are handled by
@@ -111,6 +111,8 @@ impl HousekeepingJob for GrabsJob {
             .write(|txn| async move {
                 let gone = grab::Entity::delete_many()
                     .filter(grab::Column::FinishedAt.lt(before))
+                    // A torrent that still seeds keeps its grab.
+                    .filter(grab::Column::UpdatedAt.lt(before))
                     .exec(&*txn)
                     .await?;
                 Ok::<_, crate::Error>(gone.rows_affected)
