@@ -513,14 +513,27 @@ again. A backup holds the database, keys included, so keep backups private.
 | Provider | Key | Used for |
 |---|---|---|
 | TMDB | API key or API read access token (free account at themoviedb.org) | Movies, series details and artwork, Discover, people, collections |
-| TheTVDB | API key, and a subscriber PIN for keys that need one | Series and episodes. A series numbered by TheTVDB, as every series imported from Sonarr is, is only brought up to date with this key. |
+| TheTVDB | API key, and a subscriber PIN for keys that need one | Series and episodes, and movies TMDB does not have. A series numbered by TheTVDB, as every series imported from Sonarr is, is only brought up to date with this key. |
 | fanart.tv | API key; optionally a personal client key | Artwork |
-| AcoustID | Application API key | Identifying music files by their audio fingerprint |
-| MusicBrainz, Cover Art Archive, TVmaze, TheXEM, anime-lists | none | Music, album art, series, scene and anime numbering |
+| AcoustID | Application API key, and from 2027 your own user API key | Identifying music files by their audio fingerprint |
+| OMDb | API key (free at omdbapi.com, for 1000 requests a day) | Ratings of IMDb, Rotten Tomatoes and Metacritic, on the pages of films and series under Discover |
+| MusicBrainz, Cover Art Archive, TVmaze, TheXEM, Anime-Lists | none | Music, album art, series, scene and anime numbering |
+
+From 1 January 2027 AcoustID wants a second key with every lookup: the user API key of an AcoustID
+account, shown at <https://acoustid.org/api-key> after signing in. Without it, lookups are refused
+from then on, and the AcoustID card says that a user key is needed.
 
 Settings › Metadata also sets the order providers are asked in per media type, the contact
 address sent to providers that ask for one (MusicBrainz), how long to wait for rate limits,
-and the cache size. When a provider cannot be reached, answers come from the cache.
+and the cache size. When a provider cannot be reached, answers come from the cache. A key a provider
+refuses is reported in System › Health and tried again after an hour.
+
+**Series keep their numbering.** Every provider numbers seasons and episodes its own way, so
+another provider does not take over a series whose episodes it lists differently. The exception is
+TheTVDB, whose numbers releases follow: once it has a key, series that came from TVmaze or TMDB get
+its seasons and episodes at the next refresh, and files whose number it does not have are no longer
+linked; they stay on disk. Without a key for TheTVDB, series whose episodes come from it stay as
+they are, and System › Health says how many wait for a key.
 
 **Hide adult titles** (Settings › Metadata, off by default) leaves adult titles out of searches
 and Discover, whether they come from the source or from a local copy.
@@ -536,27 +549,32 @@ source. Each source is set in Settings › Metadata, Local copies:
 | Local first | What the copy holds is answered from it; the rest is asked of the source and kept in the copy. |
 | Local only | The source is never asked when something is looked up; only the update of the copy reads from it. |
 
+A TMDB copy holds titles only. With **Local only**, movie collections, people, Discover and the
+import lists of TMDB do not work; use **Local first** to keep them.
+
 **Copies are on from the first start.** A new installation is set as below and begins to fill its
 copies as soon as it runs, before anything is set up, in safe mode too:
 
 | Source | Set to | How it is copied |
 |---|---|---|
-| TMDB | Local first | Every movie and series, whole, adult titles included: first an index from TMDB's daily export of identifiers, then each title, then only what TMDB's change lists name. It needs your TMDB key: once one is entered, it starts at the next start or daily update, or with **Start filling**. Over a million titles at 20 requests a second take a day or more and several gigabytes. |
+| TMDB | Local first | Every movie and series, whole, adult titles included: first an index from TMDB's daily export of identifiers, then each title, then only what TMDB's change lists name. It needs your TMDB key, and starts as soon as one is entered. Over a million titles at 20 requests a second take a day or more and several gigabytes. |
 | TVmaze | Local first | Every show, whole: TVmaze's list of shows, then each show, then the shows it lists as updated. It needs no key and starts at once. The list alone is some 200 MB within minutes; the shows and their episodes add to it for about a day. |
 | TheXEM, Anime-Lists | Local only | Small; read whole at every update. No key. |
-| MusicBrainz | Live | Too large to copy here. Run your own MusicBrainz server (the official `musicbrainz-docker` setup loads MusicBrainz's database and keeps it current) and give its address; Mediarr asks it in place of musicbrainz.org, without the limit of one request a second. |
+| MusicBrainz | Live | Too large to copy here. Run your own MusicBrainz server (the official `musicbrainz-docker` setup loads MusicBrainz's database and keeps it current) and give its address; Mediarr asks it in place of musicbrainz.org, without the limit of one request a second. When your server does not answer, its card and System › Health say so. |
 
-On a metered connection or a small disk, change this as soon as the owner account exists. Setting
-a source to **Live** ends the use of its copy and stops a fill that is running. **Pause the daily
-update** stops the requests of the update and goes on reading what the copy holds. Neither removes
-the file; **Delete the copy** frees its space.
+On a metered connection or a small disk, change this as soon as the owner account exists, and
+before you enter a TMDB key. Setting a source to **Live** ends the use of its copy and stops a fill
+that is running. **Pause the daily update** stops the requests of the update; what the copy holds
+is then used for as long as an answer in the cache, asked of the source again after that, and used
+when the source cannot be reached. Neither removes the file; **Delete the copy** frees its space.
 
-Copies update themselves once a day, at every start and when their settings change, fetching
-side by side within each source's rate limit. A first fill stops with Mediarr and resumes where
+Copies update themselves once a day, side by side within each source's rate limit, and at a start
+when the last update is most of a day old. A first fill stops with Mediarr and resumes where
 it left off; until a copy has been filled once it is not relied on, and what it lacks is asked of
-the source in either mode. Each copy can be updated now. Each is a database file of its own in
-`copies/` in the data directory, or the folder set as *Folder of the copies*, so it can live on
-another disk and be thrown away whole.
+the source in either mode. A filled copy answers what it holds even when its source has no key or
+refuses it. Each copy can be updated now. Each is a database file of its own in `copies/` in the
+data directory, or the folder set as *Folder of the copies*, so it can live on another disk and be
+thrown away whole. Nothing is added to a copy while less than 2 GB are free on its disk.
 
 ## Outgoing requests
 
