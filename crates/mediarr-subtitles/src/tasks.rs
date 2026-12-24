@@ -1,7 +1,8 @@
 //! The subtitles' commands and scheduled tasks, what they follow on the event bus (media files
 //! that come, change and go, and imports), and their health checks.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use mediarr_core::Core;
@@ -12,6 +13,7 @@ use mediarr_core::files::MEDIA_FILE_RESOURCE;
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 use mediarr_core::scheduler::TaskDefinition;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::media::MediaKind;
 use crate::service::{PROVIDER_RESOURCE, Subtitles};
@@ -330,33 +332,116 @@ pub fn register(core: &Core, subtitles: &Subtitles) -> mediarr_core::Result<()> 
     Ok(())
 }
 
+/// Media files waiting for their subtitles to be looked at. A migration or a scan can announce
+/// thousands at once, and looking at one runs ffprobe on it: each waits here once, and only as
+/// many are looked at together as there are workers.
+#[derive(Default)]
+struct Waiting {
+    files: Mutex<Queued>,
+    more: Notify,
+}
+
+#[derive(Default)]
+struct Queued {
+    waiting: BTreeSet<i64>,
+    /// Those a worker is looking at.
+    busy: BTreeSet<i64>,
+    /// Those of `busy` that were removed meanwhile.
+    gone: BTreeSet<i64>,
+}
+
+impl Waiting {
+    fn lock(&self) -> MutexGuard<'_, Queued> {
+        self.files.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn add(&self, id: i64) {
+        self.lock().waiting.insert(id);
+        self.more.notify_one();
+    }
+
+    fn removed(&self, id: i64) {
+        let mut queued = self.lock();
+        queued.waiting.remove(&id);
+        if queued.busy.contains(&id) {
+            queued.gone.insert(id);
+        }
+    }
+
+    /// The next file, leaving one that changed while a worker was at it until that is done.
+    fn take(&self) -> Option<i64> {
+        let mut queued = self.lock();
+        let id = queued.waiting.iter().copied().find(|id| !queued.busy.contains(id))?;
+        queued.waiting.remove(&id);
+        queued.busy.insert(id);
+        Some(id)
+    }
+
+    /// Whether the file was removed while it was looked at.
+    fn done(&self, id: i64) -> bool {
+        let mut queued = self.lock();
+        queued.busy.remove(&id);
+        queued.gone.remove(&id)
+    }
+}
+
+/// One worker of [`Waiting`].
+async fn index_waiting(subtitles: Subtitles, waiting: Arc<Waiting>) {
+    loop {
+        let Some(id) = waiting.take() else {
+            waiting.more.notified().await;
+            continue;
+        };
+        let me = subtitles.clone();
+        // A task of its own, so that a crash over one file does not end the worker.
+        let looked = tokio::spawn(async move {
+            match me.require_files().file(id).await? {
+                Some(media) => me.index_media(&media).await.map(drop),
+                None => Ok(()),
+            }
+        });
+        match looked.await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(id, %error, "subtitles of a media file not indexed"),
+            Err(error) => tracing::error!(id, %error, "indexing the subtitles of a media file stopped"),
+        }
+        // What was written of a file that is gone is taken away again.
+        if waiting.done(id)
+            && let Err(error) = subtitles.forget_media(id).await
+        {
+            tracing::warn!(id, %error, "subtitles of a removed media file not forgotten");
+        }
+    }
+}
+
 /// Follows media files, titles and imports: a media file that comes or changes is indexed, one
 /// that goes, also with its title or version, is forgotten, and one that is imported is searched
 /// for at once.
 pub fn follow(core: &Core, subtitles: &Subtitles) {
     let mut events = core.events().subscribe();
     let me = subtitles.clone();
+    let waiting = Arc::new(Waiting::default());
+    for _ in 0..subtitles.settings().concurrent_jobs.max(1) {
+        tokio::spawn(index_waiting(subtitles.clone(), waiting.clone()));
+    }
     tokio::spawn(async move {
         loop {
             match events.recv().await {
                 Received::Event(event) if event.resource == MEDIA_FILE_RESOURCE => {
                     let Some(id) = event.id else { continue };
-                    let me = me.clone();
-                    let action = event.action;
-                    tokio::spawn(async move {
-                        let outcome = match action {
-                            Action::Deleted => me.forget_media(id).await,
-                            Action::Created | Action::Updated => match me.require_files().file(id).await {
-                                Ok(Some(media)) => me.index_media(&media).await.map(drop),
-                                Ok(None) => Ok(()),
-                                Err(error) => Err(error),
-                            },
-                            Action::Sync => Ok(()),
-                        };
-                        if let Err(error) = outcome {
-                            tracing::debug!(id, %error, "subtitles of a media file not indexed");
+                    match event.action {
+                        Action::Created | Action::Updated => waiting.add(id),
+                        Action::Deleted => {
+                            waiting.removed(id);
+                            let me = me.clone();
+                            tokio::spawn(async move {
+                                if let Err(error) = me.forget_media(id).await {
+                                    tracing::warn!(id, %error, "subtitles of a removed media file not forgotten");
+                                }
+                            });
                         }
-                    });
+                        Action::Sync => {}
+                    }
                 }
                 Received::Event(event) if event.resource == "title" => {
                     let Some(id) = event.id else { continue };
@@ -374,7 +459,8 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                 }
                 Received::Event(_) => {}
                 Received::Skipped(count) => {
-                    tracing::debug!(count, "the subtitles fell behind on media file events");
+                    tracing::warn!(count, "the subtitles fell behind on events; the library is indexed again");
+                    me.queue_index().await;
                 }
                 Received::Closed => break,
             }

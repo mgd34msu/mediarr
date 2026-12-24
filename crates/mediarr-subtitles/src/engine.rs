@@ -265,7 +265,7 @@ impl Subtitles {
         let mut found = match embedded::probe(fs, &ffprobe, &media.path).await {
             Ok(found) => found,
             Err(error) => {
-                tracing::debug!(path = %media.path.display(), %error, "media file not probed");
+                tracing::warn!(path = %media.path.display(), %error, "media file not probed");
                 return None;
             }
         };
