@@ -457,17 +457,25 @@ impl ImportLists {
         Ok(())
     }
 
+    /// Deletes several lists, or none when one of them is not there.
     pub async fn delete_many(&self, ids: &[i64]) -> Result<()> {
         for id in ids {
-            self.delete(*id).await?;
+            self.inner.store.get(*id).await?;
+        }
+        for id in ids {
+            match self.delete(*id).await {
+                // Named twice, or deleted by someone else meanwhile.
+                Ok(()) | Err(Error::NotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
 
-    /// Changes several lists in one go.
+    /// Changes several lists in one go: none of them when the change is refused for one.
     pub async fn bulk_update(&self, change: BulkChange) -> Result<Vec<ListView>> {
         self.inner.events.allow_change()?;
-        let mut views = Vec::new();
+        let mut changes = Vec::new();
         for id in &change.ids {
             let stored = self.inner.store.get(*id).await?;
             let mut version_data = stored.row.version_data.as_object().cloned().unwrap_or_default();
@@ -500,7 +508,15 @@ impl ImportLists {
                 settings: stored.row.settings.clone(),
                 tags,
             };
-            views.push(self.update(*id, input).await?);
+            self.prepare(&input, Some(&stored.row.settings)).await.map_err(|error| match error {
+                Error::Invalid(why) => Error::Invalid(format!("{}: {why}", stored.row.name)),
+                error => error,
+            })?;
+            changes.push((*id, input));
+        }
+        let mut views = Vec::new();
+        for (id, input) in changes {
+            views.push(self.update(id, input).await?);
         }
         Ok(views)
     }
