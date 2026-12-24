@@ -388,7 +388,7 @@ pub struct SubtitleProviderView {
     pub movies: bool,
     pub episodes: bool,
     pub hashes: Vec<String>,
-    /// Bazarr no longer lets it be used: its site closed or blocks automated use.
+    /// Its site has closed: it is still listed, and never asked.
     pub retired: bool,
     #[schema(required = true)]
     pub integration: Option<String>,
