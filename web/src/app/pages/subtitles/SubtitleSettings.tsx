@@ -35,24 +35,9 @@ import { Badge, Banner, EmptyState } from "@/ui/feedback";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { useToast } from "@/ui/toast";
 import { t, tn } from "@/lib/i18n";
+import { type SubtitleTab, SUBTITLE_TABS } from "./settingsTabs";
 
 const card = "rounded-xl border border-line bg-surface p-4";
-
-const TABS = [
-  { id: "general", label: t("General") },
-  { id: "languages", label: t("Languages & profiles") },
-  { id: "providers", label: t("Providers") },
-  { id: "scoring", label: t("Scoring") },
-  { id: "sync", label: t("Sync") },
-  { id: "translation", label: t("Translation") },
-  { id: "postprocessing", label: t("Post-processing") },
-] as const;
-
-type TabId = (typeof TABS)[number]["id"];
-
-export function subtitleTabFrom(value: unknown): TabId {
-  return TABS.some((tab) => tab.id === value) ? (value as TabId) : "general";
-}
 
 type Edit = (change: (draft: SubtitleSettings) => void) => void;
 
@@ -1093,7 +1078,7 @@ function PostProcessing({ draft, edit }: { draft: SubtitleSettings; edit: Edit }
 
 // ----- the page ------------------------------------------------------------------------------
 
-function SettingsForm({ saved, tab }: { saved: SubtitleSettings; tab: TabId }) {
+function SettingsForm({ saved, tab }: { saved: SubtitleSettings; tab: SubtitleTab }) {
   const [draft, setDraft] = useState(saved);
   // Settings read again (saved here or elsewhere) replace the draft.
   const [base, setBase] = useState(saved);
@@ -1144,7 +1129,7 @@ export function SubtitleSettingsPage() {
   return (
     <>
       <nav aria-label={t("Subtitle settings")} className="mb-4 flex flex-wrap gap-1">
-        {TABS.map((t) => (
+        {SUBTITLE_TABS.map((t) => (
           <button
             key={t.id}
             type="button"

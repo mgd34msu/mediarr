@@ -6,7 +6,7 @@ import { apiDelete, apiGet, apiPost } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/useAction";
 import { collectionQuery, type DiscoverListParams, discoverMusicQuery, personQuery, pictureOf } from "@/lib/requests";
-import type { DiscoverCredit, DiscoverEntry, DiscoverMedia, DiscoverResults, MediaRequestBlockBatch } from "@/lib/shapes";
+import type { DiscoverCredit, DiscoverEntry, DiscoverResults, MediaRequestBlockBatch } from "@/lib/shapes";
 import { usePageTitle } from "@/lib/usePageTitle";
 import { Button } from "@/ui/Button";
 import { Banner, EmptyState, ErrorState, Loading } from "@/ui/feedback";
@@ -14,33 +14,6 @@ import { PageHeader } from "@/ui/PageHeader";
 import { gather, PosterGrid } from "./Cards";
 import { t, tn } from "@/lib/i18n";
 import { TabList } from "@/ui/Tabs";
-
-const MEDIA: readonly string[] = ["movie", "series", "person", "collection", "artist"];
-
-export interface BrowseSearch extends DiscoverListParams {
-  title?: string | undefined;
-}
-
-function text(value: unknown): string | undefined {
-  if (typeof value === "string" && value !== "") return value;
-  if (typeof value === "number") return String(value);
-  return undefined;
-}
-
-/** What an address says about a list, whatever was typed into it. */
-export function browseSearchFrom(search: Record<string, unknown>): BrowseSearch {
-  const media = text(search.media);
-  return {
-    media: media && MEDIA.includes(media) ? (media as DiscoverMedia) : undefined,
-    list: text(search.list) ?? "trending",
-    id: text(search.id),
-    code: text(search.code),
-    region: text(search.region),
-    term: text(search.term),
-    week: search.week === true || search.week === "true" ? true : undefined,
-    title: text(search.title),
-  };
-}
 
 function query(params: DiscoverListParams, page: number): string {
   const values = new URLSearchParams();
