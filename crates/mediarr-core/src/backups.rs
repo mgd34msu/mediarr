@@ -697,6 +697,21 @@ impl Backups {
         )))
     }
 
+    /// Why scheduled backups cannot be made at all as things are set, if they cannot.
+    pub(crate) fn why_none_are_made(&self) -> Option<String> {
+        let settings: BackupSettings = self.inner.settings.get();
+        if settings.interval() == 0 || !self.inner.fs.safe_mode() {
+            return None;
+        }
+        let folder = self.folder();
+        (!self.inner.fs.is_app_data(&folder)).then(|| {
+            format!(
+                "No backups are made: the backup folder {} is outside the data directory, where nothing is written in safe mode",
+                folder.display()
+            )
+        })
+    }
+
     /// Waits a moment for the running commands to end, and refuses if they do not. One that
     /// ran on would write what it knows of the old data into the restored tables.
     async fn no_command_running(&self) -> Result<()> {
@@ -2013,8 +2028,11 @@ impl CommandHandler for BackupCommand {
     ) -> std::result::Result<Option<String>, String> {
         let kind = kind_in(&body)?;
         ctx.progress("Backing up the database").await;
-        let backup =
-            self.backups.create_unless(kind, &|| ctx.is_cancelled()).await.map_err(|e| e.to_string())?;
+        let backup = self.backups.create_unless(kind, &|| ctx.is_cancelled()).await.map_err(|error| {
+            // So that the health check that reports failed backups looks now.
+            self.backups.inner.events.publish("backup", Action::Sync, None, &serde_json::Value::Null);
+            error.to_string()
+        })?;
         // An old backup that cannot be removed is no reason to call the new one failed.
         let removed = match self.backups.trim().await {
             Ok(removed) => removed.len(),

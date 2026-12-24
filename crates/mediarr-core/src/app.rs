@@ -393,6 +393,10 @@ impl Core {
             }));
         }
         health.register(Arc::new(crate::health::PackageMessageCheck));
+        health.register(Arc::new(crate::health::BackupCheck {
+            backups: backups.clone(),
+            commands: commands.clone(),
+        }));
         housekeeping
             .register(Arc::new(CommandHistoryJob { commands: commands.clone(), settings: settings.clone() }));
         housekeeping.register(Arc::new(crate::tags::UnusedTagsJob(tags.clone())));

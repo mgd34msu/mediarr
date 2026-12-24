@@ -9,8 +9,8 @@ use std::time::Duration;
 use mediarr_fs::Fs;
 use tokio::time::Instant;
 
-use crate::backups::Backups;
-use crate::commands::{CommandContext, CommandHandler, Exclusivity};
+use crate::backups::{BACKUP_COMMAND, Backups};
+use crate::commands::{CommandContext, CommandHandler, CommandQueue, Exclusivity, Status};
 use crate::events::{Action, EventBus, Received};
 use crate::media::library::Library;
 use crate::root_folders::RootFolders;
@@ -555,6 +555,44 @@ impl HealthCheck for RestoreWaitingCheck {
             )],
             _ => Vec::new(),
         }
+    }
+}
+
+/// Scheduled backups that are not being made: the last one failed, or none can be made.
+#[derive(Debug)]
+pub struct BackupCheck {
+    pub backups: Backups,
+    pub commands: CommandQueue,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for BackupCheck {
+    fn name(&self) -> &'static str {
+        "BackupCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["backup", "settings/backup"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let warning = |message: String| vec![HealthIssue::new(Level::Warning, message)];
+        if let Some(why) = self.backups.why_none_are_made() {
+            return warning(why);
+        }
+        let Ok(Some(last)) = self.commands.last_ended(BACKUP_COMMAND).await else { return Vec::new() };
+        if last.status != Status::Failed {
+            return Vec::new();
+        }
+        // A backup made by hand since then shows that backups work again.
+        let made_since =
+            self.backups.list().await.is_ok_and(|all| {
+                all.iter().any(|backup| last.ended_at.is_some_and(|ended| backup.time > ended))
+            });
+        if made_since {
+            return Vec::new();
+        }
+        warning(format!("The last scheduled backup failed: {}", last.message.unwrap_or_default()))
     }
 }
 
