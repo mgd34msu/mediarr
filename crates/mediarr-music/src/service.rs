@@ -955,6 +955,10 @@ impl ArtistService {
     /// that is due refreshed with its releases.
     pub async fn refresh_albums(&self, title_id: i64, artist: &Artist, force: bool) -> Result<AlbumRefresh> {
         let library = self.core.library();
+        // Before anything is added or removed: an album no longer listed may have been merged
+        // into one that is.
+        let listed: HashSet<String> = artist.albums.iter().filter_map(|a| data::foreign_of(&a.ids)).collect();
+        let unanswered = self.follow_merges(title_id, &listed).await?;
         let detail = self.detail(title_id).await?;
         let profile = self.profiles.of_title(&detail.title).await?;
         let excluded = self.excluded_albums().await;
@@ -1006,6 +1010,7 @@ impl ArtistService {
             .iter()
             .filter(|a| !a.foreign_id.as_ref().is_some_and(|f| seen.contains(f)))
             .filter(|a| !with_files.contains(&a.id) && data::flag(&a.data, "addedManually") != Some(true))
+            .filter(|a| !unanswered.contains(&a.id))
             .map(|a| a.id)
             .collect();
         if !gone.is_empty() {
@@ -1070,6 +1075,99 @@ impl ArtistService {
         Ok(outcome)
     }
 
+    /// Albums MusicBrainz no longer lists for the artist are asked for one by one: one merged
+    /// into another answers with that one's id, which the library's album then takes. Returns
+    /// the albums MusicBrainz could not be asked about, which are not to be removed.
+    async fn follow_merges(&self, title_id: i64, listed: &HashSet<String>) -> Result<HashSet<i64>> {
+        let detail = self.detail(title_id).await?;
+        let mut unanswered = HashSet::new();
+        for album in data::albums(&detail) {
+            let Some(mbid) = album.foreign_id.as_ref().filter(|id| !listed.contains(*id)) else { continue };
+            match self.fetch_album(mbid, Mode::Refresh).await {
+                Ok(found) => {
+                    if let Some(now) = data::foreign_of(&found.ids).filter(|now| now != mbid) {
+                        self.merge_album(title_id, album.id, &now).await?;
+                    }
+                }
+                Err(Error::NotFound(_)) => {}
+                Err(error) => {
+                    tracing::warn!(album = %album.name, %error, "an album no longer listed could not be looked up");
+                    unanswered.insert(album.id);
+                }
+            }
+        }
+        Ok(unanswered)
+    }
+
+    /// Gives an album the id MusicBrainz now answers with for it (upstream's
+    /// `RefreshAlbumService.MergeEntity`). When the artist already has an album with that id,
+    /// the two become one: the releases, and with them their tracks and files, go to the one
+    /// that stays. Returns the album that stays.
+    async fn merge_album(&self, title_id: i64, album_id: i64, now: &str) -> Result<i64> {
+        let library = self.core.library();
+        let detail = self.detail(title_id).await?;
+        // Gone since it was looked up: taken into another one.
+        let Some(album) = detail.items.iter().find(|i| i.id == album_id && i.kind == "album") else {
+            return Ok(album_id);
+        };
+        let twin = detail
+            .items
+            .iter()
+            .find(|i| i.kind == "album" && i.id != album_id && i.foreign_id.as_deref() == Some(now));
+        let (kept, other) = match twin {
+            None => (album, None),
+            Some(twin) => {
+                // The one with more files stays, and its history with it.
+                let mut files = HashSet::new();
+                for version in &detail.title.versions {
+                    files.extend(self.with_files(version.id).await?);
+                }
+                let weight = |album: &Item| {
+                    let releases = data::releases_of(&detail, album.id);
+                    let held = releases
+                        .iter()
+                        .flat_map(|r| data::tracks_of(&detail, r.id))
+                        .filter(|t| files.contains(&t.id))
+                        .count();
+                    (held, !releases.is_empty())
+                };
+                if weight(twin) > weight(album) { (twin, Some(album)) } else { (album, Some(twin)) }
+            }
+        };
+        let mut kept_data = kept.data.clone();
+        if let Some(other) = other {
+            let moved: Vec<ItemChange> = data::releases_of(&detail, other.id)
+                .iter()
+                .map(|r| ItemChange { id: r.id, parent_id: Some(kept.id), ..Default::default() })
+                .collect();
+            library.update_items(title_id, &moved).await?;
+            for version in &detail.title.versions {
+                if other.monitored_in.contains(&version.id) && !kept.monitored_in.contains(&version.id) {
+                    library.set_items_monitored(version.id, &[kept.id], true, true).await?;
+                }
+            }
+            if data::flag(&other.data, "addedManually") == Some(true) {
+                kept_data["addedManually"] = json!(true);
+            }
+            library.remove_items(title_id, &[other.id]).await?;
+            tracing::info!(album = %kept.name, "MusicBrainz merged two albums of the library");
+        }
+        kept_data["mbId"] = json!(now);
+        // Its releases are read again at the next chance.
+        if let Some(object) = kept_data.as_object_mut() {
+            object.remove("lastInfoSync");
+        }
+        let change = ItemChange {
+            id: kept.id,
+            foreign_id: Some(Some(now.to_string())),
+            data: Some(kept_data),
+            ..Default::default()
+        };
+        library.update_items(title_id, &[change]).await?;
+        self.settle_release(title_id, kept.id).await?;
+        Ok(kept.id)
+    }
+
     /// The albums import lists are kept from adding, by MusicBrainz id.
     async fn excluded_albums(&self) -> HashSet<String> {
         let Some(lists) = self.core.service::<mediarr_importlists::ImportLists>() else {
@@ -1089,15 +1187,27 @@ impl ArtistService {
     pub async fn refresh_album(&self, title_id: i64, album_id: i64, _force: bool) -> Result<()> {
         let library = self.core.library();
         let detail = self.detail(title_id).await?;
-        let album_item = detail
-            .items
-            .iter()
-            .find(|i| i.id == album_id && i.kind == "album")
-            .ok_or_else(|| Error::not_found(format!("album {album_id}")))?;
-        let mbid =
-            album_item.foreign_id.clone().ok_or_else(|| Error::invalid("the album has no MusicBrainz id"))?;
+        let find = |detail: &TitleDetail, id: i64| {
+            detail
+                .items
+                .iter()
+                .find(|i| i.id == id && i.kind == "album")
+                .cloned()
+                .ok_or_else(|| Error::not_found(format!("album {id}")))
+        };
+        let mbid = find(&detail, album_id)?
+            .foreign_id
+            .ok_or_else(|| Error::invalid("the album has no MusicBrainz id"))?;
         let (album, covers) = tokio::join!(self.fetch_album(&mbid, Mode::Refresh), self.covers(&mbid));
         let album = album?;
+        let (album_id, detail) = match data::foreign_of(&album.ids).filter(|now| *now != mbid) {
+            Some(now) => {
+                let kept = self.merge_album(title_id, album_id, &now).await?;
+                (kept, self.detail(title_id).await?)
+            }
+            None => (album_id, detail),
+        };
+        let album_item = &find(&detail, album_id)?;
         let profile = self.profiles.of_title(&detail.title).await?;
         let mut kept: Vec<&Release> =
             album.releases.iter().filter(|r| profile.keeps_release(r.status.as_deref())).collect();
@@ -1140,15 +1250,36 @@ impl ArtistService {
             current.iter().filter_map(|r| r.foreign_id.clone().map(|f| (f, *r))).collect();
         let mut seen = HashSet::new();
         let mut new_releases = Vec::new();
+        let mut taken_from = HashSet::new();
         for release in &kept {
             let Some(foreign) = data::foreign_of(&release.ids) else { continue };
             seen.insert(foreign.clone());
-            match by_foreign.get(&foreign) {
+            let item = match by_foreign.get(&foreign) {
+                Some(item) => Some(*item),
+                // MusicBrainz lists it here now and the library under another album: it comes
+                // over with its tracks and files.
+                None => {
+                    let elsewhere = detail.items.iter().find(|i| {
+                        i.kind == "release" && i.foreign_id.as_deref() == Some(foreign.as_str())
+                    });
+                    if let Some(item) = elsewhere {
+                        let change =
+                            ItemChange { id: item.id, parent_id: Some(album_id), ..Default::default() };
+                        library.update_items(title_id, &[change]).await?;
+                        taken_from.extend(item.parent_id);
+                    }
+                    elsewhere
+                }
+            };
+            match item {
                 Some(item) => {
                     self.refresh_release(title_id, &detail, item, release, &tracks_with_files).await?
                 }
                 None => new_releases.push(data::new_release(release)),
             }
+        }
+        for other in taken_from {
+            self.settle_release(title_id, other).await?;
         }
         // Releases gone: their files lose their tracks.
         let gone: Vec<&Item> = current
@@ -1279,11 +1410,14 @@ impl ArtistService {
         let Some(album) = detail.items.iter().find(|i| i.id == album_id) else { return Ok(()) };
         for version in &detail.title.versions {
             let files = self.with_files(version.id).await?;
-            let current = releases.iter().find(|r| !anew && r.monitored_in.contains(&version.id));
+            // Releases that came from two albums can both be wanted: one of them stays so.
+            let wanted: Vec<&Item> =
+                releases.iter().copied().filter(|r| !anew && r.monitored_in.contains(&version.id)).collect();
+            let current = (wanted.len() == 1).then(|| wanted[0]);
             let chosen = match current {
-                Some(release) => *release,
+                Some(release) => release,
                 // The first of those with most files, then most tracks.
-                None => releases
+                None => if wanted.is_empty() { &releases } else { &wanted }
                     .iter()
                     .min_by_key(|r| {
                         let tracks = data::tracks_of(&detail, r.id);
@@ -1294,6 +1428,15 @@ impl ArtistService {
             };
             if current.is_none() {
                 library.set_items_monitored(version.id, &[chosen.id], true, false).await?;
+                let others: Vec<i64> = wanted
+                    .iter()
+                    .filter(|r| r.id != chosen.id)
+                    .flat_map(|r| data::tracks_of(&detail, r.id))
+                    .map(|t| t.id)
+                    .collect();
+                if !others.is_empty() {
+                    library.set_items_monitored(version.id, &others, false, false).await?;
+                }
             }
             let monitored = album.monitored_in.contains(&version.id);
             let tracks: Vec<i64> = data::tracks_of(&detail, chosen.id).iter().map(|t| t.id).collect();
