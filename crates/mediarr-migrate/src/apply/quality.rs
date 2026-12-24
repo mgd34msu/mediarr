@@ -351,11 +351,57 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     Ok(())
 }
 
-fn protocol_of(record: &Value) -> Protocol {
-    match v::get(record, "preferredProtocol") {
-        Some(Value::String(s)) if s.eq_ignore_ascii_case("torrent") => Protocol::Torrent,
-        Some(other) if v::as_i64(other) == Some(2) => Protocol::Torrent,
-        _ => Protocol::Usenet,
+/// What a delay profile says about usenet and torrents.
+struct Protocols {
+    enable_usenet: bool,
+    enable_torrent: bool,
+    preferred: Protocol,
+    usenet_delay: i32,
+    torrent_delay: i32,
+}
+
+/// The protocol a name (`torrent`, `UsenetDownloadProtocol`) or Radarr's number stands for.
+fn protocol_of(value: &Value) -> Option<Protocol> {
+    match value {
+        Value::String(s) if s.to_ascii_lowercase().contains("torrent") => Some(Protocol::Torrent),
+        Value::String(s) if s.to_ascii_lowercase().contains("usenet") => Some(Protocol::Usenet),
+        other => match v::as_i64(other)? {
+            1 => Some(Protocol::Usenet),
+            2 => Some(Protocol::Torrent),
+            _ => None,
+        },
+    }
+}
+
+fn protocols_of(record: &Value) -> Protocols {
+    // Lidarr lists the protocols in the order it prefers them, each with whether it is allowed
+    // and its delay.
+    let items = v::arr(record, "items");
+    if !items.is_empty() {
+        let item = |wanted: Protocol| {
+            items.iter().find(|i| v::get(i, "protocol").and_then(protocol_of) == Some(wanted))
+        };
+        let (usenet, torrent) = (item(Protocol::Usenet), item(Protocol::Torrent));
+        let allowed = |i: Option<&Value>| i.is_some_and(|i| v::flag(i, "allowed"));
+        let delay = |i: Option<&Value>| i.and_then(|i| v::i32_of(i, "delay")).unwrap_or(0);
+        return Protocols {
+            enable_usenet: allowed(usenet),
+            enable_torrent: allowed(torrent),
+            preferred: items
+                .iter()
+                .filter(|i| v::flag(i, "allowed"))
+                .find_map(|i| v::get(i, "protocol").and_then(protocol_of))
+                .unwrap_or(Protocol::Usenet),
+            usenet_delay: delay(usenet),
+            torrent_delay: delay(torrent),
+        };
+    }
+    Protocols {
+        enable_usenet: v::b(record, "enableUsenet").unwrap_or(true),
+        enable_torrent: v::b(record, "enableTorrent").unwrap_or(true),
+        preferred: v::get(record, "preferredProtocol").and_then(protocol_of).unwrap_or(Protocol::Usenet),
+        usenet_delay: v::i32_of(record, "usenetDelay").unwrap_or(0),
+        torrent_delay: v::i32_of(record, "torrentDelay").unwrap_or(0),
     }
 }
 
@@ -380,12 +426,13 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ctx.tally.skipped(&src.key, "delayProfile", &name, "none of its tags was imported");
             continue;
         }
+        let protocols = protocols_of(record);
         let input = DelayProfileInput {
-            enable_usenet: v::b(record, "enableUsenet").unwrap_or(true),
-            enable_torrent: v::b(record, "enableTorrent").unwrap_or(true),
-            preferred_protocol: protocol_of(record),
-            usenet_delay: v::i32_of(record, "usenetDelay").unwrap_or(0),
-            torrent_delay: v::i32_of(record, "torrentDelay").unwrap_or(0),
+            enable_usenet: protocols.enable_usenet,
+            enable_torrent: protocols.enable_torrent,
+            preferred_protocol: protocols.preferred,
+            usenet_delay: protocols.usenet_delay,
+            torrent_delay: protocols.torrent_delay,
             bypass_if_highest_quality: v::flag(record, "bypassIfHighestQuality"),
             bypass_if_above_custom_format_score: v::flag(record, "bypassIfAboveCustomFormatScore"),
             minimum_custom_format_score: v::i32_of(record, "minimumCustomFormatScore").unwrap_or(0),
