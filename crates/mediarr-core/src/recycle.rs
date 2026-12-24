@@ -243,7 +243,7 @@ impl RecycleBin {
             self.date_from_now(to).await;
             true
         };
-        match self.fs.remove_file(from).await {
+        match self.remove_link(from).await {
             Err(e) if e.io_kind() != Some(std::io::ErrorKind::NotFound) => {
                 // It was not deleted, so it is not in the bin either.
                 if copied {
@@ -253,6 +253,15 @@ impl RecycleBin {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Removes a file, or a link without what it leads to. Windows removes a link to a folder
+    /// as it removes a folder.
+    async fn remove_link(&self, path: &Path) -> mediarr_fs::Result<()> {
+        if cfg!(windows) && self.fs.metadata(path).await.is_ok_and(|meta| meta.is_dir()) {
+            return self.fs.remove_dir(path).await;
+        }
+        self.fs.remove_file(path).await
     }
 
     /// Makes a link anew in the bin (see [`Fs::copy_link`]) and says whether that worked. A disk
@@ -349,7 +358,9 @@ impl RecycleBin {
         Ok(Some(destination))
     }
 
-    /// Deletes a whole folder: into the recycle bin when one is set, else for good.
+    /// Deletes a whole folder: into the recycle bin when one is set, else for good. Of a folder
+    /// that is a link it is the link that goes, and what it leads to is kept, as for a file and
+    /// as upstream does it.
     ///
     /// Into a bin on another disk the folder goes file by file. When a file cannot be copied,
     /// what was copied is taken back and the folder stays as it was. A file that comes in or
@@ -361,6 +372,15 @@ impl RecycleBin {
             return Ok(());
         }
         let Some(bin) = self.bin_to_fill().await? else {
+            if self.fs.symlink_metadata(path).await?.file_type().is_symlink() {
+                let leads_to = self.fs.read_link(path).await.unwrap_or_default();
+                self.remove_link(path).await?;
+                tracing::warn!(
+                    link = %path.display(), leads_to = %leads_to.display(),
+                    "deleted the link that was a folder; the folder it leads to and its files are kept"
+                );
+                return Ok(());
+            }
             self.fs.remove_dir_all(path).await?;
             tracing::info!(folder = %path.display(), "deleted a folder");
             return Ok(());
