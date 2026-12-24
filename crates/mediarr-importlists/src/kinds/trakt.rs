@@ -545,6 +545,10 @@ impl Source for Trakt {
                     409 => Err(Error::invalid("that code was already used; start the sign-in again")),
                     410 => Err(Error::invalid("the code expired; start the sign-in again")),
                     418 => Err(Error::invalid("the sign-in was denied at Trakt")),
+                    // Asking again cannot help; a fault at Trakt can pass.
+                    _ if status.is_client_error() => Err(Error::invalid(format!(
+                        "Trakt refused the sign-in ({status}); check the client ID and the client secret"
+                    ))),
                     other => Err(Error::fetch(format!("Trakt answered the sign-in with {other}"))),
                 }
             }
