@@ -5,7 +5,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use mediarr_core::files::MediaFile;
+use mediarr_core::paging::{MAX_PAGE_SIZE, Paging};
 use mediarr_core::{Error, Result};
+use mediarr_downloads::Downloads;
+use mediarr_downloads::model::Protocol;
+use mediarr_downloads::tracking::QueueItem;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::original_language_of;
 use mediarr_releases::quality::StoredQuality;
@@ -180,10 +184,48 @@ impl Pipeline {
             .filter(grab::Column::DownloadId.eq(download_id))
             .order_by_desc(grab::Column::Id)
             .one(self.core().db().conn())
-            .await?
-            .ok_or_else(|| Error::not_found(format!("download {download_id}")))?;
-        row.output_path
+            .await?;
+        let grabbed = row.is_some();
+        if let Some(path) = row.and_then(|row| row.output_path) {
+            return Ok(path);
+        }
+        // What was added to the client by hand has no grab.
+        let tracked = self.tracked_download(download_id).await;
+        if !grabbed && tracked.is_none() {
+            return Err(Error::not_found(format!("download {download_id}")));
+        }
+        tracked
+            .and_then(|item| item.output_path)
             .ok_or_else(|| Error::invalid("the download client has not said where that download is"))
+    }
+
+    /// A download as the queue shows it, whether Mediarr grabbed it or not.
+    async fn tracked_download(&self, download_id: &str) -> Option<QueueItem> {
+        let downloads = self.core().service::<Downloads>()?;
+        let mut page = 1;
+        loop {
+            let paging = Paging::new(page, MAX_PAGE_SIZE).ok()?;
+            let found = downloads.queue(paging, None, true).await.ok()?;
+            let last = page * MAX_PAGE_SIZE >= found.total;
+            if let Some(item) = found.records.into_iter().find(|item| item.download_id == download_id) {
+                return Some(item);
+            }
+            if last {
+                return None;
+            }
+            page += 1;
+        }
+    }
+
+    /// Whether the download client still needs the files of a download: a torrent is seeded.
+    async fn source_must_stay(&self, grab: Option<&crate::local::GrabInfo>, download_id: Option<&str>) -> bool {
+        match (grab, download_id) {
+            (Some(grab), _) => grab.protocol.as_deref() == Some("torrent"),
+            (None, Some(id)) => {
+                self.tracked_download(id).await.is_some_and(|item| item.protocol == Protocol::Torrent)
+            }
+            (None, None) => false,
+        }
     }
 
     /// The download not yet finished with whose folder a file lies in, for one imported by
@@ -429,7 +471,7 @@ impl Pipeline {
                 Some(id) => self.grab_by_download(id).await,
                 None => None,
             };
-            let source_must_stay = grab.as_ref().and_then(|g| g.protocol.as_deref()) == Some("torrent");
+            let source_must_stay = self.source_must_stay(grab.as_ref(), download_id.as_deref()).await;
             let import = ImportRequest {
                 items: files,
                 mode: request.import_mode,
@@ -505,7 +547,7 @@ impl Pipeline {
                 Some(id) => self.grab_by_download(id).await,
                 None => None,
             };
-            let source_must_stay = grab.as_ref().and_then(|g| g.protocol.as_deref()) == Some("torrent");
+            let source_must_stay = self.source_must_stay(grab.as_ref(), download_id).await;
             let import = ImportRequest { items: accepted, mode, source_must_stay, manual: false, grab };
             results.extend(self.import(import).await);
         }
