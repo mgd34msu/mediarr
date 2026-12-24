@@ -42,6 +42,13 @@ import { t } from "@/lib/i18n";
 import { ChoiceList, type Option } from "./ChoiceList";
 import { keepEnter } from "./inputs";
 
+/** The sources whose ratings the metadata stores with titles. */
+const RATING_SOURCES = [
+  { value: "tmdb", label: t("TMDb (films and series)") },
+  { value: "tvmaze", label: t("TVmaze (series)") },
+  { value: "musicbrainz", label: t("MusicBrainz (music)") },
+];
+
 const OUTCOME_TONE: Record<MaintenanceOutcome, Tone> = {
   wouldAct: "accent",
   acted: "ok",
@@ -178,6 +185,8 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
   const clientOptions: Option[] = (clients.data ?? []).map((client) => ({ value: client.id, label: client.name }));
   const userOptions: Option[] = (users.data?.records ?? []).map((user) => ({ value: user.id, label: user.displayName || user.username }));
   const deletes = draft.actions.some((action) => DELETING.has(action));
+  const stored = cleanup.rating?.source;
+  const unrated = stored && !RATING_SOURCES.some((source) => source.value === stored) ? stored : null;
   const ready = draft.name.trim() !== "" && draft.actions.length > 0;
   const formId = "maintenance-rule-form";
   const submit = (event: FormEvent) => {
@@ -281,15 +290,18 @@ function RuleForm({ rule, kind, status, onClose }: { rule: MaintenanceRule | nul
               />
               <SelectField
                 label={t("Rating source")}
+                help={t("Rated from 0 to 10. A title without a rating from this source never matches.")}
+                error={unrated ? t("No title has a rating from this source, so this condition never holds. Choose another one.") : undefined}
                 value={cleanup.rating?.source ?? ""}
                 onChange={(event) => setCleanup({ rating: event.target.value === "" ? null : { source: event.target.value, below: cleanup.rating?.below ?? null, above: cleanup.rating?.above ?? null } })}
               >
                 <option value="">{t("Rating does not matter")}</option>
-                <option value="imdb">{t("IMDb")}</option>
-                <option value="tmdb">{t("TMDb")}</option>
-                <option value="trakt">{t("Trakt")}</option>
-                <option value="metacritic">{t("Metacritic")}</option>
-                <option value="rottenTomatoes">{t("Rotten Tomatoes")}</option>
+                {RATING_SOURCES.map((source) => (
+                  <option key={source.value} value={source.value}>
+                    {source.label}
+                  </option>
+                ))}
+                {unrated ? <option value={unrated}>{unrated}</option> : null}
               </SelectField>
               {cleanup.rating ? (
                 <div className="grid grid-cols-2 gap-2">
