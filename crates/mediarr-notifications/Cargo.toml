@@ -9,13 +9,13 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 base64.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 getrandom = "0.3"
 hmac.workspace = true
 md-5 = "0.11"
-ring = "0.17"
 mediarr-core.workspace = true
 mediarr-db.workspace = true
 mediarr-fs.workspace = true
@@ -23,7 +23,6 @@ mediarr-http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

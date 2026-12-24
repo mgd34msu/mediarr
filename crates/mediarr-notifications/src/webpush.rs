@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
+use aws_lc_rs::{aead, agreement, error, hkdf, rand, signature};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
@@ -18,7 +19,6 @@ use mediarr_core::settings::{Section, SettingsStore};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use mediarr_http::Request;
-use ring::{aead, agreement, hkdf, rand, signature};
 use serde_json::{Value, json};
 
 use crate::entity::push_subscription;
@@ -111,7 +111,7 @@ impl Vapid {
         if !stored.vapid_private.is_empty()
             && let Ok(pkcs8) = STANDARD.decode(&stored.vapid_private)
             && let Ok(pair) =
-                signature::EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8, &rng)
+                signature::EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8)
         {
             let public = URL_SAFE_NO_PAD.encode(signature::KeyPair::public_key(&pair).as_ref());
             return Ok(Self { public, pair });
@@ -119,12 +119,9 @@ impl Vapid {
         let pkcs8 =
             signature::EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
                 .map_err(|_| crypto("a key could not be made"))?;
-        let pair = signature::EcdsaKeyPair::from_pkcs8(
-            &signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            pkcs8.as_ref(),
-            &rng,
-        )
-        .map_err(|_| crypto("the new key could not be read"))?;
+        let pair =
+            signature::EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())
+                .map_err(|_| crypto("the new key could not be read"))?;
         let public = URL_SAFE_NO_PAD.encode(signature::KeyPair::public_key(&pair).as_ref());
         settings
             .set(&VapidSettings {
@@ -198,8 +195,9 @@ pub fn encrypt(p256dh: &str, auth: &str, payload: &[u8]) -> Result<Vec<u8>> {
     let as_public = as_public.as_ref().to_vec();
     let ecdh = agreement::agree_ephemeral(
         as_private,
-        &agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &ua_public),
-        |secret| secret.to_vec(),
+        agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &ua_public),
+        error::Unspecified,
+        |secret| Ok(secret.to_vec()),
     )
     .map_err(|_| Error::invalid("the browser's key is not a P-256 key"))?;
     let prk_key = hkdf::Salt::new(hkdf::HKDF_SHA256, &auth_secret).extract(&ecdh);
