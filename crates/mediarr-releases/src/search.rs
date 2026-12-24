@@ -818,11 +818,10 @@ impl ReleaseSearch {
                     && ctx.profile.compare_qualities(*grabbed_quality, quality, false).is_ge()
             });
             let refused = source == DecisionSource::Rss
-                && decisions.iter().filter(|d| d.permanently_rejected()).any(|d| {
-                    d.candidate.title() == pending.title
-                        && d.candidate.indexer.name == pending.indexer
-                        && pending.published_then(d.candidate.release.publish_date)
-                });
+                && decisions
+                    .iter()
+                    .filter(|d| d.permanently_rejected())
+                    .any(|d| pending.is_of(&d.candidate.indexer.name, &d.candidate.release));
             if replaced || refused {
                 drop.push(pending.id);
             }

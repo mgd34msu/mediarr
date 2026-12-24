@@ -20,6 +20,7 @@ use mediarr_downloads::blocklist::Block;
 use mediarr_downloads::grab::GrabRequest;
 use mediarr_downloads::model::{GrabTarget, ItemStatus, Release as GrabRelease};
 use mediarr_downloads::tracking::{QueueItem, StatusMessage, TrackedState, TrackedStatus};
+use mediarr_indexers::model::Release;
 use mediarr_indexers::service::ReleaseResource;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -124,19 +125,26 @@ impl Pending {
         }
     }
 
-    /// The same release: its name, its indexer and when it came out (upstream's
-    /// `MatchingReleasePredicate`).
+    /// The same release, for this title.
     pub fn is_release(&self, title_id: i64, resource: &ReleaseResource) -> bool {
-        self.title_id == title_id
-            && resource.release.title.as_deref() == Some(self.title.as_str())
-            && resource.indexer == self.indexer
-            && self.published_then(resource.release.publish_date)
+        self.title_id == title_id && self.is_of(&resource.indexer, &resource.release)
     }
 
-    /// Whether this came out at that time, to the microsecond: a database keeps no more, and a
-    /// pushed release without a date is given one to the nanosecond.
-    pub(crate) fn published_then(&self, date: Option<DateTime<Utc>>) -> bool {
-        date.map(|d| d.timestamp_micros()) == self.published_at.map(|d| d.timestamp_micros())
+    /// The same release: its name, its indexer, and when it came out (upstream's
+    /// `MatchingReleasePredicate`) or its id there. An indexer that only says how old a release
+    /// is, such as "2 hours ago", gives it another date at every look.
+    pub(crate) fn is_of(&self, indexer: &str, release: &Release) -> bool {
+        fn id(release: &Release) -> Option<&str> {
+            release.guid.as_deref().filter(|id| !id.trim().is_empty())
+        }
+        // To the microsecond: a database keeps no more, and a date that was worked out here has
+        // nanoseconds.
+        let micros = |date: Option<DateTime<Utc>>| date.map(|d| d.timestamp_micros());
+        let own_id = self.resource.as_ref().and_then(|r| id(&r.release));
+        release.title.as_deref() == Some(self.title.as_str())
+            && indexer == self.indexer
+            && (micros(release.publish_date) == micros(self.published_at)
+                || own_id.is_some() && own_id == id(release))
     }
 
     /// The release as the indexer gave it, with its age as of now.
