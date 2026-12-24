@@ -362,8 +362,20 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
         *request.uri_mut() = address;
     }
     let mut response = next.run(request).await;
+    // Re-send the refreshed cookie only when the handler did not set the session cookie itself.
+    // A browser keeps the last cookie of a name, so appending the remembered cookie after a
+    // sign-in, a single sign-on or a sign-out would undo the cookie the handler just set and
+    // leave the browser as whoever it was before.
     if let Some(cookie) = refreshed_cookie {
-        response.headers_mut().append(header::SET_COOKIE, cookie);
+        let prefix = format!("{SESSION_COOKIE}=");
+        let handler_set_session = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|value| value.as_bytes().starts_with(prefix.as_bytes()));
+        if !handler_set_session {
+            response.headers_mut().append(header::SET_COOKIE, cookie);
+        }
     }
     // Let the guard send the cross-origin headers for this answer: a valid key authorised it.
     if key_authorised {
