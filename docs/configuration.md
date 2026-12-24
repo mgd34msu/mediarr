@@ -465,8 +465,9 @@ working directory, the directory of its executable, or a directory above either,
 file `MEDIARR_LIVE_ENV` names. It reads them when it starts.
 
 **While such a file is there, what it does not list is refused too.** Outside safe mode Mediarr
-then sends no request to an address on this machine or on a private network that no file lists:
-not to download clients, media servers, indexers or a FlareSolverr you set up in Mediarr itself.
+then sends no request to an address on this machine or on a private network that no file lists,
+and none to another port of a machine that one lists: not to download clients, media servers,
+indexers or a FlareSolverr you set up in Mediarr itself.
 A listed service can only be read from, whatever Mediarr is set up to do with it. Public
 addresses are not affected as long as every listed host name can be looked up. So the file is for
 trying Mediarr beside existing installs. To let Mediarr take over, remove every such file, and
@@ -476,10 +477,9 @@ restart.
 **List the services by IP address**, or by a name that the machine or container Mediarr runs in can
 look up. While a listed name has no address, Mediarr cannot tell that service from any other and
 refuses every request that does not go to another listed service: to public addresses too, and in
-safe mode too. Metadata, indexers and import lists then all fail, and System › Logs has
-`the address of this protected service cannot be looked up`, with the name of the entry as `guard`.
-Names that often have no address are those of containers on another Docker network, those only
-your desktop knows, and those of machines that are switched off.
+safe mode too. Metadata, indexers and import lists then all fail, and System › Health names the
+entry. Names that often have no address are those of containers on another Docker network, those
+only your desktop knows, and those of machines that are switched off.
 
 ```sh
 # Address and key of each service; a second install gets _2, _3 ...
@@ -496,9 +496,13 @@ QBITTORRENT_PASSWORD=secret
 
 Known services: `SONARR`, `RADARR`, `LIDARR`, `PROWLARR`, `BAZARR`, `QBITTORRENT` (or `QBIT`),
 `SABNZBD`, `NZBGET`, `TRANSMISSION`, `DELUGE`, `PLEX`, `JELLYFIN`, `EMBY`, `JELLYSEERR`,
-`OVERSEERR`. Keys end in `_URL`, `_API_KEY`, `_USERNAME`, `_PASSWORD`, `_TOKEN` or `_CONTACT`. A
-line that is not understood stops Mediarr from starting, so that no service is left unguarded
-by a typing error. System › Status lists the read-only services.
+`OVERSEERR`, `TAUTULLI`. Keys end in `_URL`, `_API_KEY`, `_USERNAME`, `_PASSWORD`, `_TOKEN` or
+`_CONTACT`. A line that is not understood stops Mediarr from starting, so that no service is left
+unguarded by a typing error. System › Status lists the read-only services.
+
+**To keep a record** of the requests, make a folder named `evidence` beside the file and restart.
+Every request Mediarr sends or refuses is then added to `evidence/live-guard.jsonl`, without its
+keys. Nothing shortens that file; without the folder there is no record.
 
 ## Metadata provider keys
 
