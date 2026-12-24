@@ -254,6 +254,10 @@ fn read_folder(name: &str) -> (Vec<(String, String)>, String, Option<i32>) {
     (ids, term.split_whitespace().collect::<Vec<_>>().join(" "), year)
 }
 
+/// How long after it aired an episode the providers list only then is still searched for
+/// (upstream's `EpisodeRefreshedService`).
+const LATE_DAYS: i64 = 14;
+
 /// Folders looked up side by side; the providers' rate limits hold them back further.
 const LOOKUPS_AT_ONCE: usize = 8;
 
@@ -768,7 +772,7 @@ impl SeriesService {
         };
         self.core.library().update_title(title_id, change).await?;
         drop(writing);
-        let outcome = self.refresh_episodes(title_id, &series, series_type).await?;
+        let (outcome, listed_now) = self.bring_episodes(title_id, &series, series_type).await?;
         tracing::info!(
             series = %series.title,
             added = outcome.added,
@@ -804,6 +808,9 @@ impl SeriesService {
         } else if let Err(error) = self.core.apply_auto_tags(&[title_id]).await {
             tracing::debug!(%error, "auto tags could not be applied to a refreshed series");
         }
+        if let Err(error) = self.search_late(title_id, &listed_now).await {
+            tracing::warn!(%error, "the new episodes of a series could not be searched for");
+        }
         Ok(self.core.library().get_title(title_id).await?.title)
     }
 
@@ -815,6 +822,18 @@ impl SeriesService {
         series: &Series,
         series_type: SeriesType,
     ) -> Result<EpisodeRefresh> {
+        Ok(self.bring_episodes(title_id, series, series_type).await?.0)
+    }
+
+    /// [`SeriesService::refresh_episodes`], also naming the episodes that releases can be
+    /// looked for only from now on: the added ones of a series that had episodes before, and
+    /// anime episodes that got their absolute number.
+    async fn bring_episodes(
+        &self,
+        title_id: i64,
+        series: &Series,
+        series_type: SeriesType,
+    ) -> Result<(EpisodeRefresh, Vec<i64>)> {
         let library = self.core.library();
         let detail = self.detail(title_id).await?;
         self.check_numbering(&detail, series)?;
@@ -833,12 +852,13 @@ impl SeriesService {
             .first()
             .is_some_and(|first| series.episodes.iter().any(|e| e.ids.contains_key(first)));
         if had_episodes && (series.episodes.is_empty() || (has_own && !lists_own)) {
-            return Ok(EpisodeRefresh::default());
+            return Ok((EpisodeRefresh::default(), Vec::new()));
         }
         let status = data::status_of(series);
         let mut remote = data::distinct_episodes(series, series_type == SeriesType::Anime);
         adjust_air_times(series, status, &mut remote);
         let mut outcome = EpisodeRefresh::default();
+        let mut listed_now = Vec::new();
 
         // Seasons: new ones added, known ones updated.
         let mut season_ids: BTreeMap<i32, i64> =
@@ -939,6 +959,12 @@ impl SeriesService {
                 }
             }
             let parent = season_ids.get(&episode.season).copied();
+            if series_type == SeriesType::Anime
+                && current.absolute().is_none()
+                && episode.absolute_number.is_some_and(|n| n > 0)
+            {
+                listed_now.push(current.item.id);
+            }
             changes.push(ItemChange {
                 id: current.item.id,
                 parent_id: parent.filter(|p| Some(*p) != current.item.parent_id),
@@ -966,6 +992,9 @@ impl SeriesService {
             let new: Vec<NewItem> = episodes.iter().map(|e| data::new_episode(e, series)).collect();
             let ids = library.add_items(title_id, Some(parent), new).await?;
             outcome.added += ids.len();
+            if had_episodes {
+                listed_now.extend(&ids);
+            }
             let detail = self.detail(title_id).await?;
             let season_item = detail.items.iter().find(|i| i.id == parent);
             for version in &detail.title.versions {
@@ -1000,7 +1029,44 @@ impl SeriesService {
             .map(|s| s.id)
             .collect();
         library.remove_items(title_id, &empty).await?;
-        Ok(outcome)
+        Ok((outcome, listed_now))
+    }
+
+    /// Searches for those of `episodes` that aired lately, are monitored and have no file:
+    /// their releases have gone through the RSS feeds while the library did not know them.
+    async fn search_late(&self, title_id: i64, episodes: &[i64]) -> Result<()> {
+        if episodes.is_empty() {
+            return Ok(());
+        }
+        let detail = self.detail(title_id).await?;
+        let mut has_file = HashMap::new();
+        for version in detail.title.versions.iter().filter(|v| v.monitored) {
+            has_file.insert(version.id, self.with_files(version.id).await?);
+        }
+        let now = Utc::now();
+        let wanted: Vec<i64> = data::episodes(&detail)
+            .iter()
+            .filter(|e| episodes.contains(&e.item.id))
+            .filter(|e| e.air_date_utc().is_some_and(|d| d <= now && d > now - Duration::days(LATE_DAYS)))
+            .filter(|e| {
+                has_file
+                    .iter()
+                    .any(|(version, files)| e.monitored_in(*version) && !files.contains(&e.item.id))
+            })
+            .map(|e| e.item.id)
+            .collect();
+        if !wanted.is_empty() {
+            self.core
+                .commands()
+                .push(
+                    commands::EPISODE_SEARCH,
+                    json!({ "episodeIds": wanted }),
+                    Priority::Normal,
+                    Trigger::System,
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     /// Takes episodes that are about to go out of the files that hold them; a file left with
