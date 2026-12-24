@@ -717,9 +717,9 @@ impl Library {
         Ok(detail)
     }
 
-    /// Adds another tracked version to a title. Every item starts in the version's monitored
-    /// state, except the items of which one is always the monitored one: of those the version
-    /// starts with the ones the title's first version has.
+    /// Adds another tracked version to a title. The new version monitors the items the title's
+    /// first version monitors, so that seasons and albums that were turned off are not fetched
+    /// again for it. Whether anything is fetched at all is up to the version's own switch.
     pub async fn add_version(&self, title_id: i64, new: NewVersion) -> Result<Version> {
         let title = find_title(self.db.conn(), title_id).await?;
         let descriptor = self.registry.require(&title.media_type)?.clone();
@@ -741,10 +741,11 @@ impl Library {
                     .map(|v| v.position + 1)
                     .unwrap_or(0);
                 let profile = resolve_profile(hook, &txn, &title.media_type, checked.profile_id).await?;
+                let monitored = monitored_in_first(&txn, title_id).await?;
                 let created = insert_version(&txn, promises, &title, checked, position, profile).await?;
                 let items =
                     item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
-                insert_version_items(&txn, descriptor, &created, &items).await?;
+                insert_version_items(&txn, descriptor, &created, &items, monitored.as_ref()).await?;
                 settle_exclusive(&txn, descriptor, title_id).await?;
                 touch(&txn, title_id).await?;
                 Ok::<_, Error>(created)
@@ -1134,7 +1135,7 @@ impl Library {
             .all(txn)
             .await?;
         for version in &versions {
-            insert_version_items(txn, descriptor, version, &created).await?;
+            insert_version_items(txn, descriptor, version, &created, None).await?;
         }
         settle_exclusive(txn, descriptor, title_id).await?;
         touch(txn, title_id).await?;
@@ -1837,7 +1838,7 @@ async fn store_title(
     for (position, version) in new.versions.iter().enumerate() {
         let profile = resolve_profile(hook, txn, &row.media_type, version.profile_id).await?;
         let created = insert_version(txn, promises, &row, version, position as i32, profile).await?;
-        insert_version_items(txn, descriptor, &created, &items).await?;
+        insert_version_items(txn, descriptor, &created, &items, None).await?;
     }
     settle_exclusive(txn, descriptor, row.id).await?;
     crate::tags::replace_links(txn, TAG_KIND, row.id, &new.tags).await?;
@@ -2149,20 +2150,40 @@ async fn insert_items(
     Ok(())
 }
 
-/// Gives each item its state in a version: the version's own, except for items of a kind of
-/// which one is the monitored one, which start unmonitored and are settled afterwards.
+/// The items the title's first version monitors; nothing when the title has no version.
+async fn monitored_in_first(txn: &DatabaseTransaction, title_id: i64) -> Result<Option<HashSet<i64>>> {
+    let first = title_version::Entity::find()
+        .filter(title_version::Column::TitleId.eq(title_id))
+        .order_by_asc(title_version::Column::Position)
+        .order_by_asc(title_version::Column::Id)
+        .one(txn)
+        .await?;
+    let Some(first) = first else { return Ok(None) };
+    let states = version_item::Entity::find()
+        .filter(version_item::Column::VersionId.eq(first.id))
+        .filter(version_item::Column::Monitored.eq(true))
+        .all(txn)
+        .await?;
+    Ok(Some(states.into_iter().map(|state| state.item_id).collect()))
+}
+
+/// Gives each item its state in a version: monitored when it is among `like`, or without such
+/// a list as the version itself is. Items of a kind of which one is the monitored one start
+/// unmonitored and are settled afterwards.
 async fn insert_version_items(
     txn: &DatabaseTransaction,
     descriptor: &MediaTypeDescriptor,
     version: &title_version::Model,
     items: &[item::Model],
+    like: Option<&HashSet<i64>>,
 ) -> Result<()> {
     let exclusive = exclusive_kinds(descriptor);
     for chunk in items.chunks(500) {
         let rows = chunk.iter().map(|item| version_item::ActiveModel {
             version_id: Set(version.id),
             item_id: Set(item.id),
-            monitored: Set(version.monitored && !exclusive.contains(item.kind.as_str())),
+            monitored: Set(like.map_or(version.monitored, |like| like.contains(&item.id))
+                && !exclusive.contains(item.kind.as_str())),
         });
         version_item::Entity::insert_many(rows).exec_without_returning(txn).await?;
     }
