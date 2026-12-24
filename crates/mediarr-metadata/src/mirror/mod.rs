@@ -52,6 +52,10 @@ const UPDATED_RECENTLY: chrono::TimeDelta = chrono::TimeDelta::hours(20);
 /// A copy whose last update is longer ago than this has fallen behind its source.
 const BEHIND: chrono::TimeDelta = chrono::TimeDelta::days(3);
 
+/// How long the counted titles and answers of a copy are shown before they are counted again:
+/// counting over a million of them takes a while, and the status is asked every few seconds.
+const COUNT_LASTS: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The sources that can be copied, in the order they are shown.
 pub const SOURCES: [&str; 5] = ["tmdb", "tvmaze", "thexem", "animelists", "musicbrainz"];
 
@@ -253,6 +257,8 @@ pub struct Copies {
     server: Mutex<Option<(String, bool, HttpClient)>>,
     /// The user's MusicBrainz server and what went wrong the last time it was asked.
     answered: Mutex<Option<(String, Option<String>)>>,
+    /// Titles, whole titles and answers of each copy, and when they were counted.
+    counted: Mutex<HashMap<PathBuf, (std::time::Instant, i64, i64, i64)>>,
 }
 
 pub(crate) fn source_name(source: &str) -> &'static str {
@@ -280,6 +286,7 @@ impl Copies {
             progress: Mutex::new(HashMap::new()),
             server: Mutex::new(None),
             answered: Mutex::new(None),
+            counted: Mutex::new(HashMap::new()),
         }
     }
 
@@ -332,6 +339,7 @@ impl Copies {
 
     fn finish(&self, source: &str) {
         self.progress.lock().unwrap_or_else(|e| e.into_inner()).remove(source);
+        self.counted.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// The client for the user's MusicBrainz server: guarded like every service of the
@@ -525,13 +533,25 @@ impl Copies {
         {
             status.next_update = Some(last + chrono::Duration::days(1));
         }
-        if let Ok((items, complete)) = store.item_count().await {
-            status.items = items;
-            status.complete_items = complete;
-        }
-        status.documents = store.doc_count().await.unwrap_or(0);
+        (status.items, status.complete_items, status.documents) = self.counts(&store).await;
         status.size_bytes = store.size().await;
         status
+    }
+
+    /// The titles of a copy, those that are whole, and its answers.
+    async fn counts(&self, store: &Store) -> (i64, i64, i64) {
+        let path = store.path().to_path_buf();
+        let known = self.counted.lock().unwrap_or_else(|e| e.into_inner()).get(&path).copied();
+        if let Some((at, items, complete, documents)) = known
+            && at.elapsed() < COUNT_LASTS
+        {
+            return (items, complete, documents);
+        }
+        let (items, complete) = store.item_count().await.unwrap_or_default();
+        let documents = store.doc_count().await.unwrap_or(0);
+        let counted = (std::time::Instant::now(), items, complete, documents);
+        self.counted.lock().unwrap_or_else(|e| e.into_inner()).insert(path, counted);
+        (items, complete, documents)
     }
 
     /// Throws a copy away: its file is deleted, and it is filled again at its next update.
@@ -547,6 +567,7 @@ impl Copies {
         if let Some(store) = self.stores.lock().await.remove(&path) {
             store.close().await;
         }
+        self.counted.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
         for suffix in ["", "-wal", "-shm"] {
             let mut name = path.clone().into_os_string();
             name.push(suffix);
