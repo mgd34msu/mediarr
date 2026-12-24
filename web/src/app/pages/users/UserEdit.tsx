@@ -51,11 +51,13 @@ function Editor({ user }: { user: UserDetail }) {
   const save = useAction(
     () =>
       apiPut<UserDetail>(`/user/${user.id}`, {
+        // Only what was changed: a manager may not send some of the values that are there, such
+        // as a permission they do not hold themselves.
         username: draft.username.trim() !== user.username ? draft.username.trim() : null,
         displayName: draft.displayName.trim(),
-        email: draft.email.trim(),
+        email: draft.email.trim() !== (user.email ?? "") ? draft.email.trim() : null,
         disabled: user.isOwner || self ? null : draft.disabled,
-        permissions: user.isOwner ? null : draft.permissions,
+        permissions: user.isOwner || draft.permissions === user.permissions ? null : draft.permissions,
         password: draft.password === "" ? null : draft.password,
         preferences: draft.preferences,
       }),
