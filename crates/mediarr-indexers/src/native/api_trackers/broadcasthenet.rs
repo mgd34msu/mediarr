@@ -112,22 +112,24 @@ struct RpcResult {
     torrents: OrderedMap,
 }
 
-/// An id for a JSON-RPC call: eight hex digits, as a GUID's first eight.
-fn call_id() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() ^ (d.as_secs() as u32))
-        .unwrap_or(0);
-    format!("{:08x}", nanos.wrapping_mul(2_654_435_761))
+/// An id for a JSON-RPC call: eight hex digits, as a GUID's first eight. The same call has the
+/// same one, by which two searches are seen to ask for the same.
+fn call_id(params: &Value) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    params.to_string().hash(&mut hasher);
+    format!("{:08x}", hasher.finish() as u32)
 }
 
 impl BroadcastheNet {
     fn request(&self, query: &TorrentQuery, results: u32, offset: u32) -> Vec<IndexerRequest> {
+        let params = serde_json::json!([self.api_key, query, results, offset]);
+        let id = call_id(&params);
         let body = serde_json::json!({
             "jsonrpc": "2.0",
             "method": "getTorrents",
-            "params": [self.api_key, query, results, offset],
-            "id": call_id(),
+            "params": params,
+            "id": id,
         });
         let req =
             HttpRequest::post(self.base_url.clone()).body("application/json", body.to_string().into_bytes());
@@ -197,6 +199,14 @@ impl Indexer for BroadcastheNet {
                 }
                 let season = query.season.unwrap_or(0);
                 let episode = query.episode.as_deref().unwrap_or("").trim();
+                let mut tiers = Vec::new();
+                if query.season_is_year() {
+                    // The episodes of a daily show are named by their date.
+                    let mut days = params.clone();
+                    days.category = Some("Episode".into());
+                    days.name = Some(format!("{season}%"));
+                    tiers.push(vec![self.request(&days, results, offset)]);
+                }
                 let mut pageables = Vec::new();
                 if season > 0 && episode.is_empty() {
                     // A whole season: the season packs, then its single episodes.
@@ -228,7 +238,8 @@ impl Indexer for BroadcastheNet {
                 } else {
                     pageables.push(self.request(&params, results, offset));
                 }
-                Ok(vec![pageables])
+                tiers.push(pageables);
+                Ok(tiers)
             }
             SearchType::Movie | SearchType::Music | SearchType::Book => Ok(Vec::new()),
         }

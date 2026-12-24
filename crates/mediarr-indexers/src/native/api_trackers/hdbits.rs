@@ -295,6 +295,18 @@ impl Indexer for HDBits {
                 if imdb != 0 {
                     query.imdb = Some(ImdbInfo { id: imdb });
                 }
+                if let Some(year) = search.season.filter(|_| tvdb != 0 && search.season_is_year()) {
+                    // The episodes of a daily show are named by their date.
+                    let days = TorrentQuery {
+                        search: Some(format!("{year}-")),
+                        imdb: (imdb != 0).then_some(ImdbInfo { id: imdb }),
+                        tvdb: Some(TvdbInfo { id: Some(tvdb), ..TvdbInfo::default() }),
+                        ..TorrentQuery::default()
+                    };
+                    let mut tiers = self.request(days, search);
+                    tiers.extend(self.request(query, search));
+                    return Ok(tiers);
+                }
             }
             SearchType::Search => {
                 if has_term {

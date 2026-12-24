@@ -599,11 +599,11 @@ impl SeriesPlanner {
             let mut q = base(detail, interactive);
             q.season = Some(year);
             out.push(q);
-            // Indexers that only search words would read a year as a season number.
-            for name in [detail.title.name.clone()].into_iter().chain(scene_names(&detail.title, None)) {
+            for name in scene_names(&detail.title, None) {
                 out.push(SearchQuery {
                     kind: SearchType::Tv,
-                    term: Some(format!("{name} {year}")),
+                    term: Some(name),
+                    season: Some(year),
                     interactive,
                     ..Default::default()
                 });

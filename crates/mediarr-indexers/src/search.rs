@@ -154,8 +154,14 @@ impl SearchQuery {
         crate::parse_util::full_imdb_id(self.imdb_id.as_deref())
     }
 
-    /// The season and episode as releases name them: `S01E02`, `S01`, or `2024.01.31` for a
-    /// show that numbers its episodes by date.
+    /// Whether the season asked for is a year, without a day of it: that is how a show that
+    /// numbers its episodes by date is asked for.
+    pub fn season_is_year(&self) -> bool {
+        self.season.is_some_and(|s| s > 999) && !present(&self.episode)
+    }
+
+    /// The season and episode as releases name them: `S01E02`, `S01`, or for a show that
+    /// numbers its episodes by date `2024.01.31`, and `2024` for a whole year.
     pub fn episode_search_string(&self) -> String {
         let Some(season) = self.season.filter(|s| *s != 0) else { return String::new() };
         let episode = self.episode.as_deref().unwrap_or("").trim();
@@ -167,6 +173,9 @@ impl SearchQuery {
             && day.len() == 2
         {
             return format!("{season:04}.{m:02}.{d:02}");
+        }
+        if self.season_is_year() {
+            return season.to_string();
         }
         if episode.is_empty() {
             return format!("S{season:02}");
@@ -228,7 +237,13 @@ impl SearchQuery {
             Some(n) => (Some(by_id.swap_remove(n)), None),
             None => (None, by_id.into_iter().next()),
         };
-        first.into_iter().chain(self.by_name(caps)).chain(last).collect()
+        let mut out: Vec<SearchQuery> = Vec::new();
+        for search in first.into_iter().chain(self.by_name(caps)).chain(last) {
+            if out.iter().all(|asked| differ(asked, &search)) {
+                out.push(search);
+            }
+        }
+        out
     }
 
     /// The same search by id for another title, or by artist for another album. An indexer that
@@ -334,31 +349,38 @@ impl SearchQuery {
             .collect()
     }
 
-    /// The search by the title's name: a movie's with its year, a series' with the season and
-    /// episode.
-    fn by_name(&self, caps: &Capabilities) -> Option<SearchQuery> {
+    /// The searches by the title's name: a movie's with its year, a series' with the season and
+    /// episode. A season that is a year is looked for both as the season's number and as a word:
+    /// indexers know the one or the other.
+    fn by_name(&self, caps: &Capabilities) -> Vec<SearchQuery> {
         let takes_words = |list: &[SearchParam]| list.contains(&SearchParam::Q);
         let name = self.term().trim();
         if name.is_empty() {
-            return None;
+            return Vec::new();
         }
+        let mut searches = Vec::new();
         let mut out = self.bare();
         let own_kind = match self.kind {
             SearchType::Movie => &caps.movie_search,
             SearchType::Tv => &caps.tv_search,
             SearchType::Music => &caps.music_search,
-            SearchType::Search | SearchType::Book => return None,
+            SearchType::Search | SearchType::Book => return Vec::new(),
         };
         if self.kind == SearchType::Tv && self.season.is_some() && takes_words(own_kind) {
-            out.term = Some(name.to_string());
-            out.season = self.season;
-            out.episode = self.episode.clone();
-            return Some(out);
+            searches.push(SearchQuery {
+                term: Some(name.to_string()),
+                season: self.season,
+                episode: self.episode.clone(),
+                ..out.clone()
+            });
+            if !self.season_is_year() {
+                return searches;
+            }
         }
         if takes_words(&caps.search) {
             out.kind = SearchType::Search;
         } else if !takes_words(own_kind) {
-            return None;
+            return searches;
         }
         let mut words = name.to_string();
         let addition = match self.kind {
@@ -373,7 +395,8 @@ impl SearchQuery {
             words.push_str(&addition);
         }
         out.term = Some(words);
-        Some(out)
+        searches.push(out);
+        searches
     }
 
     /// Whether the indexer can answer the search at all: a search by an id or a field the
