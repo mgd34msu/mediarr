@@ -108,7 +108,7 @@ pub enum Outcome {
     Unreachable,
     /// The provider cannot be asked with the identifiers that are known.
     NoIdentifier,
-    /// An earlier provider had answered and this one was not needed.
+    /// The provider was not needed, or the user took it out of the order.
     #[default]
     NotAsked,
 }

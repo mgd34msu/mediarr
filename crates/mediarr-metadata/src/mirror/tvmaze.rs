@@ -67,6 +67,14 @@ fn plain_of(key: &str) -> Option<String> {
     (rest.parse::<u64>().is_ok()).then(|| rest.to_string())
 }
 
+/// The show a question for its full answer or for its episodes is about.
+pub(super) fn show_of(key: &str) -> Option<(&'static str, String)> {
+    let rest = key.strip_prefix(API)?.strip_prefix("/shows/")?;
+    let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let asked = [show_ask(&id), episodes_ask(&id)];
+    asked.into_iter().flatten().any(|ask| ask.key() == key).then_some((SHOW, id))
+}
+
 /// What the copy answers to a question kept under `key`. `index` is when the index was last
 /// brought up to date, once it is whole.
 pub(super) async fn answer(

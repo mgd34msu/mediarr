@@ -117,7 +117,7 @@ fn item_of(kind: &'static str, details: &Value) -> Option<Item> {
 }
 
 /// The kind and identifier of a question for a title's details, when it is one.
-fn details_of(key: &str) -> Option<(&'static str, String)> {
+pub(super) fn details_of(key: &str) -> Option<(&'static str, String)> {
     let url = Url::parse(key).ok()?;
     let rest = url.path().strip_prefix("/3/")?;
     let mut parts = rest.split('/');

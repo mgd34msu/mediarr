@@ -396,9 +396,16 @@ impl Copies {
         };
         match found {
             Ok(Some((body, fetched_at))) => Answer::Body { body, fetched_at, current: relied_on || kept_up },
-            Ok(None) if relied_on => {
-                Answer::Missing(format!("{key} is not in the local copy of {}", source_name(provider)))
-            }
+            Ok(None) if relied_on => match self.unread(&store, provider, key).await {
+                Ok(false) => {
+                    Answer::Missing(format!("{key} is not in the local copy of {}", source_name(provider)))
+                }
+                Ok(true) => Answer::Failed(Error::Unreachable {
+                    provider: source_name(provider).to_string(),
+                    detail: "it is set to Local only, and its local copy has not read this title yet".into(),
+                }),
+                Err(error) => Answer::Failed(error),
+            },
             Ok(None) => Answer::Pass,
             Err(error) if relied_on => Answer::Failed(error),
             Err(error) => {
@@ -406,6 +413,18 @@ impl Copies {
                 Answer::Pass
             }
         }
+    }
+
+    /// Whether a question is about a title that the index of the copy lists and that has not
+    /// been read in full yet. The source has such a title.
+    async fn unread(&self, store: &Store, provider: &str, key: &str) -> Result<bool> {
+        let title = match provider {
+            "tmdb" => tmdb::details_of(key),
+            "tvmaze" => tvmaze::show_of(key),
+            _ => None,
+        };
+        let Some((kind, id)) = title else { return Ok(false) };
+        Ok(store.item(kind, &id).await?.is_some())
     }
 
     /// Keeps an answer the source just gave, when its copy keeps answers of that kind.

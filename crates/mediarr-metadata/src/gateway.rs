@@ -731,15 +731,38 @@ impl Gateway {
         }
     }
 
-    /// The error for a question no provider answered.
-    fn unanswered(&self, media: &MediaType, what: &str, reports: Vec<SourceReport>) -> Error {
+    /// The error for a question no provider answered. `source` says whose identifier was asked
+    /// for: only that provider can say that there is no such thing. That another one does not
+    /// know the identifier means nothing.
+    fn unanswered(
+        &self,
+        media: &MediaType,
+        source: Option<&str>,
+        what: &str,
+        mut reports: Vec<SourceReport>,
+    ) -> Error {
         self.note_served(media, &reports);
-        let any = |outcome: Outcome| reports.iter().any(|report| report.outcome == outcome);
         if reports.iter().all(|report| report.outcome == Outcome::NoIdentifier) {
             return Error::invalid(format!("no provider of {} can find {what}", media.plural.to_lowercase()));
         }
-        if any(Outcome::Missing) && !any(Outcome::Unreachable) && !any(Outcome::RateLimited) {
+        let any = |outcome: Outcome| reports.iter().any(|report| report.outcome == outcome);
+        let issuer = source.and_then(|source| self.runtime(source).ok());
+        let told = issuer.and_then(|issuer| reports.iter().find(|report| report.provider == issuer.id()));
+        let gone = match issuer {
+            Some(_) => told.is_some_and(|report| report.outcome == Outcome::Missing),
+            // Nobody here gave the identifier out, so everybody has to have been asked.
+            None => any(Outcome::Missing) && !any(Outcome::NoKey) && !any(Outcome::KeyRejected),
+        };
+        if gone && !any(Outcome::Unreachable) && !any(Outcome::RateLimited) {
             return Error::not_found(what);
+        }
+        if let Some(issuer) = issuer.filter(|_| told.is_none()) {
+            let detail = format!(
+                "{} is not among the providers that are asked for {}",
+                issuer.provider.info().name,
+                media.plural.to_lowercase()
+            );
+            reports.push(skipped(issuer, Outcome::NotAsked, detail));
         }
         let reason: Vec<String> = reports
             .iter()
@@ -845,7 +868,7 @@ impl Gateway {
             self.note_served(media, &reports);
             return Ok((Vec::new(), freshness(reports)));
         }
-        Err(self.unanswered(media, "anything", reports))
+        Err(self.unanswered(media, None, "anything", reports))
     }
 
     // ----- discovery ---------------------------------------------------------------------------
@@ -947,7 +970,7 @@ impl Gateway {
             self.note_served(media, &reports);
             return Ok((Vec::new(), freshness(reports)));
         }
-        Err(self.unanswered(media, &format!("a title by the {scheme} identifier {id}"), reports))
+        Err(self.unanswered(media, None, &format!("a title by the {scheme} identifier {id}"), reports))
     }
 
     /// What one provider knows about a title.
@@ -1032,9 +1055,12 @@ impl Gateway {
                 self.note_served(media, &reports);
                 Ok((title, freshness(reports)))
             }
-            None => {
-                Err(self.unanswered(media, &format!("the title with the {source} identifier {id}"), reports))
-            }
+            None => Err(self.unanswered(
+                media,
+                Some(source),
+                &format!("the title with the {source} identifier {id}"),
+                reports,
+            )),
         }
     }
 
@@ -1140,9 +1166,12 @@ impl Gateway {
                 self.note_served(media, &reports);
                 Ok((album, freshness(reports)))
             }
-            None => {
-                Err(self.unanswered(media, &format!("the album with the {source} identifier {id}"), reports))
-            }
+            None => Err(self.unanswered(
+                media,
+                Some(source),
+                &format!("the album with the {source} identifier {id}"),
+                reports,
+            )),
         }
     }
 
@@ -1184,6 +1213,7 @@ impl Gateway {
         }
         Err(self.unanswered(
             media,
+            None,
             &format!("the people of the title with the {source} identifier {id}"),
             reports,
         ))
