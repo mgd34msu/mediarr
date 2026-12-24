@@ -3,6 +3,7 @@
 //! `Jay-Z-The_Blueprint` (upstream Lidarr's `ParseAlbumTitleWithSearchCriteria`). A name is
 //! read only when the artist stands at its start and an album right after it, or after a year.
 
+use std::cmp::Reverse;
 use std::sync::LazyLock;
 
 use chrono::{Datelike, Utc};
@@ -57,6 +58,10 @@ fn compared(word: &str) -> Option<String> {
     Some(clean_title_for(ReleaseKind::Music, word)).filter(|word| !word.is_empty() && word != "and")
 }
 
+fn compared_words(text: &str) -> impl Iterator<Item = String> {
+    words(text).into_iter().filter_map(compared)
+}
+
 fn year(word: &str) -> Option<i32> {
     let year = word.parse().ok().filter(|_| word.len() == 4)?;
     (1900..=Utc::now().year() + 1).contains(&year).then_some(year)
@@ -104,7 +109,8 @@ fn is_over(rest: &str, scene: bool) -> bool {
     let (between, next) = rest.split_at(rest.find(in_word).unwrap_or(rest.len()));
     // Scene names write the spaces of a name as `_` and put `-` between its parts.
     let dash = if scene { "-" } else { " - " };
-    if between.contains(['(', '[', '{']) || (scene && between.contains(dash)) {
+    // A name that has a part in brackets, as `Red (Taylor's Version)` has, ends with them.
+    if between.contains(['(', '[', '{', ')', ']', '}']) || (scene && between.contains(dash)) {
         return true;
     }
     let part = next.split(['(', '[', '{']).next().and_then(|part| part.split(dash).next());
@@ -118,8 +124,8 @@ fn is_over(rest: &str, scene: bool) -> bool {
 
 /// The artist and album a release's name holds: `is_artist` says whether a text is a name of
 /// the artist searched for, and `albums` are the names of all the artist's albums. Of several
-/// that fit, the longest is meant, so that a later album is not taken for the one its name
-/// starts with.
+/// that fit, the one that stands first is meant, and of those that start there the longest, so
+/// that a later album is not taken for the one its name starts with.
 pub(crate) fn read_album(
     title: &str,
     is_artist: impl Fn(&str) -> bool,
@@ -148,7 +154,7 @@ pub(crate) fn read_album(
     let (album, start, length) = albums
         .iter()
         .filter_map(|album| {
-            let wanted: Vec<String> = self::words(album).into_iter().filter_map(compared).collect();
+            let wanted: Vec<String> = compared_words(album).collect();
             let start = *starts.iter().find(|s| {
                 !wanted.is_empty()
                     && rest[**s..].starts_with(&wanted)
@@ -157,7 +163,7 @@ pub(crate) fn read_album(
             })?;
             Some((*album, start, wanted.len()))
         })
-        .max_by_key(|(album, _, length)| (*length, album.len()))?;
+        .max_by_key(|(album, start, length)| (Reverse(*start), *length, album.len()))?;
     let release_year = rest[start + length..]
         .iter()
         .find_map(|word| year(word))
@@ -169,4 +175,17 @@ pub(crate) fn read_album(
         release_year,
         ..ParsedAlbum::default()
     })
+}
+
+/// Those of the albums whose name is this one with more after it, as `Lover (Live From Paris)` is
+/// `Lover`.
+pub(crate) fn that_go_on<'a>(albums: &[&'a str], name: &str) -> Vec<&'a str> {
+    let short: Vec<String> = compared_words(name).collect();
+    let goes_on = |album: &str| {
+        let mut words = compared_words(album);
+        !short.is_empty()
+            && short.iter().all(|word| words.next().as_ref() == Some(word))
+            && words.next().is_some()
+    };
+    albums.iter().copied().filter(|album| goes_on(album)).collect()
 }
