@@ -826,11 +826,19 @@ impl Maintenance {
         Ok(out)
     }
 
+    /// The longest time between two looks at the queue that still counts as watching it: a
+    /// few rounds of the schedule, so that one late round does not start everything over.
+    async fn max_sample_gap(&self) -> Duration {
+        let every = self.core().scheduler().get(COMMAND).await.map(|task| task.interval_secs).unwrap_or(0);
+        Duration::seconds(every.saturating_mul(3).max(15 * 60))
+    }
+
     /// Takes one more look at each download in the queue and keeps what it saw.
     async fn sample(&self) -> Result<()> {
         let _one_at_a_time = self.inner.sampling.lock().await;
         let items = self.queue().await?;
         let now = mediarr_db::now();
+        let max_gap = self.max_sample_gap().await;
         let items = &items;
         self.core()
             .db()
@@ -850,8 +858,8 @@ impl Maintenance {
                     let key = stalled::key_of(item);
                     match by_key.remove(&key) {
                         Some(row) => {
-                            let samples =
-                                stalled::next_samples(stalled::parse_samples(&row.samples), item, now);
+                            let previous = stalled::parse_samples(&row.samples);
+                            let samples = stalled::next_samples(previous, item, now, max_gap);
                             let restarted = samples.len() <= 1;
                             let mut active: download_watch::ActiveModel = row.into();
                             active.samples = Set(serde_json::to_value(&samples).unwrap_or(Value::Null));
@@ -862,7 +870,7 @@ impl Maintenance {
                             active.update(&*txn).await?;
                         }
                         None => {
-                            let samples = stalled::next_samples(Vec::new(), item, now);
+                            let samples = stalled::next_samples(Vec::new(), item, now, max_gap);
                             download_watch::ActiveModel {
                                 client_id: Set(item.download_client_id),
                                 download_id: Set(item.download_id.chars().take(300).collect()),
