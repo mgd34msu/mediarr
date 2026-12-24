@@ -373,6 +373,11 @@ impl MediaFiles {
                 }
             }
         }
+        // Two files of a version can hold the same item.
+        for items in out.values_mut().flat_map(|stats| stats.items_with_files.values_mut()) {
+            items.sort_unstable();
+            items.dedup();
+        }
         Ok(out)
     }
 
