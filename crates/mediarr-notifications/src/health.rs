@@ -121,47 +121,88 @@ impl HousekeepingJob for FixFutureNotificationStatusTimes {
     }
 }
 
-/// The issues of a health event, by what they are about.
-fn issues_of(body: &serde_json::Value) -> Option<BTreeMap<(String, String), HealthInfo>> {
-    let list = body.as_array()?;
-    let mut out = BTreeMap::new();
-    for item in list {
-        let info = HealthInfo {
-            source: item["source"].as_str().unwrap_or_default().to_string(),
-            level: item["level"].as_str().unwrap_or("warning").to_lowercase(),
-            message: item["message"].as_str().unwrap_or_default().to_string(),
-        };
-        out.insert((info.source.clone(), info.message.clone()), info);
-    }
-    Some(out)
+/// What one check was last found to report.
+#[derive(Debug)]
+struct Standing {
+    /// The highest level it reached since it last had no issue.
+    level: Level,
+    issues: Vec<HealthIssue>,
 }
 
-/// Turns the changes of the application's health into announcements: an issue that appears
-/// is announced as one, and one that goes away as restored. What was there at the start is
-/// the baseline, and nothing is announced for the first minutes after the start, while
-/// things settle.
+fn info(issue: &HealthIssue, level: Level) -> HealthInfo {
+    HealthInfo {
+        source: issue.source.clone(),
+        level: match level {
+            Level::Notice => "notice",
+            Level::Warning => "warning",
+            Level::Error => "error",
+        }
+        .into(),
+        message: issue.message.clone(),
+    }
+}
+
+/// What there is to announce now that `issues` are all there are, and `standings` as they
+/// are from now on. A check is followed by its name and not by the words of its issues, which
+/// hold counts, sizes and names that change while the trouble stays the same. It is told of
+/// when it goes wrong, when it gets worse (a higher level, or a further issue), and as
+/// restored when it has no issue left.
+fn changes(standings: &mut BTreeMap<String, Standing>, issues: Vec<HealthIssue>) -> Vec<Body> {
+    let mut checks: BTreeMap<String, Vec<HealthIssue>> = BTreeMap::new();
+    for issue in issues {
+        checks.entry(issue.source.clone()).or_default().push(issue);
+    }
+    let mut out = Vec::new();
+    standings.retain(|check, before| {
+        let lasting = checks.contains_key(check);
+        if !lasting {
+            // At the highest level, so that whoever was told of it is told of its end.
+            for issue in &before.issues {
+                out.push(Body::HealthRestored { issue: info(issue, before.level) });
+            }
+        }
+        lasting
+    });
+    for (check, now) in checks {
+        let Some(level) = now.iter().map(|i| i.level).max() else { continue };
+        let before = standings.get(&check);
+        let worse = |issue: &HealthIssue| match before {
+            None => true,
+            Some(before) => {
+                let rose = level > before.level && issue.level == level;
+                let further = now.len() > before.issues.len()
+                    && !before.issues.iter().any(|b| b.message == issue.message);
+                rose || further
+            }
+        };
+        for issue in now.iter().filter(|i| worse(i)) {
+            out.push(Body::HealthIssue { issue: info(issue, issue.level) });
+        }
+        let level = before.map_or(level, |b| b.level.max(level));
+        standings.insert(check, Standing { level, issues: now });
+    }
+    out
+}
+
+/// Turns the changes of the application's health into announcements. What was there at the
+/// start is the baseline, and nothing is announced for the first minutes after the start,
+/// while things settle.
 pub fn announce_health(events: EventBus, started: chrono::DateTime<chrono::Utc>) {
     let mut subscription = events.subscribe();
     tokio::spawn(async move {
-        let mut known: Option<BTreeMap<(String, String), HealthInfo>> = None;
+        let mut standings = BTreeMap::new();
         loop {
             match subscription.recv().await {
                 Received::Event(event) if event.resource == "health" && event.action == Action::Sync => {
-                    let Some(now) = issues_of(&event.body) else { continue };
+                    let Ok(issues) = serde_json::from_value::<Vec<HealthIssue>>(event.body.clone()) else {
+                        continue;
+                    };
                     let settled = mediarr_db::now() > started + chrono::Duration::minutes(15);
-                    if let (Some(before), true) = (&known, settled) {
-                        for (key, info) in &now {
-                            if !before.contains_key(key) {
-                                events.announce(Body::HealthIssue { issue: info.clone() });
-                            }
-                        }
-                        for (key, info) in before {
-                            if !now.contains_key(key) {
-                                events.announce(Body::HealthRestored { issue: info.clone() });
-                            }
+                    for body in changes(&mut standings, issues) {
+                        if settled {
+                            events.announce(body);
                         }
                     }
-                    known = Some(now);
                 }
                 Received::Event(_) | Received::Skipped(_) => {}
                 Received::Closed => break,
