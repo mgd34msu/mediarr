@@ -73,7 +73,7 @@ impl SettingsStore {
         }
     }
 
-    /// Validates and saves the section, then tells subscribers it changed.
+    /// Validates and saves the section, then tells subscribers that it changed, not to what.
     pub async fn set<S: Section>(&self, section: &S) -> Result<()> {
         section.validate().map_err(Error::Invalid)?;
         let value = serde_json::to_value(section).map_err(|e| Error::Internal(e.to_string()))?;
@@ -169,12 +169,12 @@ impl SettingsStore {
                 Ok::<(), Error>(())
             })
             .await?;
-        self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), value.clone());
+        self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), value);
         drop(saving);
-        // A section of secrets is announced without its value: the event stream reaches more
-        // people than may read them.
-        let announced = if key.ends_with("Secrets") { &serde_json::Value::Null } else { &value };
-        self.events.publish(&format!("settings/{key}"), Action::Updated, None, announced);
+        // Only which section changed is announced, never what is in it: many sections hold a
+        // password or a key, and the event stream reaches more people than may read them.
+        // Whoever needs the new values reads the section.
+        self.events.publish(&format!("settings/{key}"), Action::Updated, None, &serde_json::Value::Null);
         Ok(())
     }
 }
