@@ -376,6 +376,36 @@ impl Pipeline {
         formats
     }
 
+    /// As [`Pipeline::score`], for a file about to be imported as `items`, which gets its name
+    /// for the library first (upstream's `UpdateMovieCustomFormats`). That name can show what
+    /// the names of the release and the file do not, such as the codec found in the file, and
+    /// it counts once the file is in the library: without it, a file could be taken in as the
+    /// better one and turn out to be the worse.
+    pub async fn score_for_import(
+        &self,
+        local: &mut LocalFile,
+        detail: &TitleDetail,
+        version: &Version,
+        items: &[i64],
+    ) -> Vec<CustomFormat> {
+        local.library_name = None;
+        let formats = self.score(local, detail, version).await;
+        if formats.is_empty() {
+            return formats;
+        }
+        // The name can hold the names of formats, and those can match formats themselves.
+        for _ in 0..3 {
+            // What is wrong with a name that cannot be built, the import says.
+            let Ok(name) = self.file_name_for(detail, version, items, local, &formats).await else { break };
+            if local.library_name.as_ref() == Some(&name) {
+                break;
+            }
+            local.library_name = Some(name);
+            self.score(local, detail, version).await;
+        }
+        formats
+    }
+
     /// The import decisions about a file for a title's version.
     #[allow(clippy::too_many_arguments)]
     pub async fn decide(
@@ -640,7 +670,7 @@ impl Pipeline {
                 }
             },
         };
-        let formats = self.score(&mut local, &detail, &version).await;
+        let formats = self.score_for_import(&mut local, &detail, &version, &items).await;
         let existing = self.core.files().of_version(version.id).await?;
         let mut rejections = self.decide(&local, &detail, &version, &items, &existing, request.manual).await;
         if let Some(found) = identified {
@@ -668,7 +698,10 @@ impl Pipeline {
                 rejections,
             });
         }
-        let relative = self.file_name_for(&detail, &version, &items, &local, &formats).await?;
+        let relative = match &local.library_name {
+            Some(name) => name.clone(),
+            None => self.file_name_for(&detail, &version, &items, &local, &formats).await?,
+        };
         let destination = PathBuf::from(mediarr_core::files::join_path(&version.path, &relative));
         let replaced: Vec<MediaFile> = existing
             .iter()
@@ -965,7 +998,9 @@ impl Pipeline {
     }
 
     /// Upstream's `ImportScriptService`: the script does the transfer, or says to go on
-    /// with the usual one (`[MoveStatus] DeferMove`).
+    /// with the usual one (`[MoveStatus] DeferMove`). It runs in the turn of the title, so it
+    /// cannot have Mediarr scan, rename, move or delete files of the same title and wait for
+    /// that: such a request is turned down while it runs, and a command cannot begin.
     #[allow(clippy::too_many_arguments)]
     async fn script_import(
         &self,
@@ -1035,7 +1070,10 @@ impl Pipeline {
                 .env(format!("{prefix}_Download_Id"), grab.download_id.clone().unwrap_or_default());
         }
         let script = PathBuf::from(settings.script_import_path.trim());
-        let output = self.core.fs().run_program(&script, program).await?;
+        let output = {
+            let _runs = self.turns.script_runs(title.id);
+            self.core.fs().run_program(&script, program).await?
+        };
         let text = output.stdout_text();
         if !output.success() {
             return Err(Error::invalid(format!(
