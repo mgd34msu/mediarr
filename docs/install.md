@@ -115,10 +115,24 @@ remote path mappings.
 Options and subcommands given after the image name go to Mediarr, run as `PUID`:
 
 ```sh
-docker run --rm -v /srv/mediarr:/config mediarr:latest --help
-docker run --rm -v /srv/mediarr:/config mediarr:latest migrate --dry-run --from radarr=http://192.168.1.10:7878,KEY
+docker run --rm ghcr.io/mgd34msu/mediarr:latest --help
 docker exec -it mediarr mediarr --version
 ```
+
+A subcommand that works on your data, such as `migrate`, needs the data directory to itself:
+stop the running container first. Give the one-off container the same volumes and variables
+(`PUID`, `PGID`, a PostgreSQL URL) as the running one, so that it sees your media and what it
+writes belongs to the right user:
+
+```sh
+docker stop mediarr
+docker run --rm -e PUID=1000 -e PGID=1000 -v /srv/mediarr:/config -v /srv/data:/data \
+  ghcr.io/mgd34msu/mediarr:latest migrate --dry-run --from radarr=http://192.168.1.10:7878,KEY
+docker start mediarr
+```
+
+With Docker Compose, `docker compose run --rm mediarr migrate ...` does this with the volumes and
+variables of the compose file, after `docker compose stop mediarr`.
 
 ### Building the image
 
