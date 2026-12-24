@@ -15,11 +15,12 @@ use mediarr_db::sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 use super::library::{
-    Library, PATH_MAX, check_folder, clean_folder_name, find_title, find_version, join, place,
+    Library, check_folder, clean_folder_name, find_title, find_version, given_folder, join, place,
 };
 use crate::entity::{root_folder, title, title_version};
 use crate::error::{Error, Result};
 use crate::folders::{Relation, relation};
+use crate::text::{composed, order_key};
 
 /// The most bytes a folder name can have on the usual file systems.
 const NAME_BYTES: usize = 255;
@@ -86,10 +87,10 @@ pub(super) struct Promises {
     recording: Arc<RwLock<()>>,
 }
 
-/// Compared without regard to case on every disk: a promise is short, and refusing a name
-/// that differs only in case does no harm.
+/// Compared without regard to case or to how an accent is written, on every disk: a promise is
+/// short, and refusing a name that differs only in that does no harm.
 fn related_as_written(a: &str, b: &str) -> bool {
-    relation(Path::new(&a.to_lowercase()), Path::new(&b.to_lowercase())).is_some()
+    relation(Path::new(&order_key(a)), Path::new(&order_key(b))).is_some()
 }
 
 impl Promises {
@@ -214,7 +215,9 @@ pub(super) fn candidates(wanted: &str, distinction: Option<&str>) -> impl Iterat
     let distinct = distinction
         .map(str::trim)
         .filter(|text| !text.is_empty())
-        .map(|text| clean_folder_name(text).chars().take(80).collect::<String>().trim_end().to_string())
+        .map(|text| {
+            clean_folder_name(&composed(text)).chars().take(80).collect::<String>().trim_end().to_string()
+        })
         // `Heat (1995)` is not made `Heat (1995) (1995)`.
         .filter(|text| !wanted.to_lowercase().contains(&text.to_lowercase()))
         .map(|text| with_addition(wanted, &text));
@@ -224,8 +227,8 @@ pub(super) fn candidates(wanted: &str, distinction: Option<&str>) -> impl Iterat
         .chain((2u32..).map(move |n| with_addition(&base, &n.to_string())))
 }
 
-/// The names, in lower case, of the folders directly in the root folder `root` that hold a
-/// version, going by the paths in the database.
+/// The names, each as its [`order_key`], of the folders directly in the root folder `root` that
+/// hold a version, going by the paths in the database.
 pub(super) async fn names_used<C: ConnectionTrait>(conn: &C, root: &str) -> Result<HashSet<String>> {
     let paths: Vec<String> = title_version::Entity::find()
         .select_only()
@@ -236,10 +239,10 @@ pub(super) async fn names_used<C: ConnectionTrait>(conn: &C, root: &str) -> Resu
     Ok(paths.iter().filter_map(|path| name_below(Path::new(path), Path::new(root))).collect())
 }
 
-/// The name, in lower case, of the folder directly in `root` that `path` is or lies in.
+/// The name, as its [`order_key`], of the folder directly in `root` that `path` is or lies in.
 fn name_below(path: &Path, root: &Path) -> Option<String> {
     let first = path.strip_prefix(root).ok()?.components().next()?;
-    Some(first.as_os_str().to_string_lossy().to_lowercase())
+    Some(order_key(&first.as_os_str().to_string_lossy()))
 }
 
 /// Why a folder cannot be used, going by who is in the way.
@@ -436,8 +439,12 @@ impl Library {
         root_folder_id: Option<i64>,
         folder: Option<&str>,
     ) -> Result<(i64, String)> {
-        let folder = crate::text::optional("the folder of a version", folder, PATH_MAX)?;
-        place(self.db.conn(), title, version, root_folder_id, folder.as_deref()).await
+        let folder = given_folder(folder)?;
+        let (root, path) = place(self.db.conn(), title, version, root_folder_id, folder.as_deref()).await?;
+        // The whole path is what is recorded in the end. A name from another program can hold
+        // what is refused then, and by that time the files are moved.
+        given_folder(Some(&path))?;
+        Ok((root, path))
     }
 
     /// Keeps `path` for the version, or says why it cannot have it.
@@ -476,9 +483,10 @@ impl Library {
     /// already.
     ///
     /// For names the program makes itself. A folder that a person names stays as it is, and is
-    /// refused when it is taken. Upper and lower case do not count as a difference, so that the
-    /// folders stay apart on every disk. Whether there is a folder of that name on disk is not
-    /// looked at: one that belongs to no title is the title's own, from before it was added.
+    /// refused when it is taken. Upper and lower case do not count as a difference, nor does the
+    /// way an accent is written, so that the folders stay apart on every disk. Whether there is
+    /// a folder of that name on disk is not looked at: one that belongs to no title is the
+    /// title's own, from before it was added.
     ///
     /// The same library gives the same name. The folder is kept until the answer is dropped, so
     /// that two titles added at once do not get the same one: hold it until the title is added.
@@ -488,7 +496,8 @@ impl Library {
         wanted: &str,
         distinction: Option<&str>,
     ) -> Result<HeldFolder> {
-        let wanted = wanted.trim();
+        // As a name that is given for a new version is stored.
+        let wanted = &composed(wanted.trim());
         check_folder(wanted)?;
         let root = root_folder::Entity::find_by_id(root_folder_id)
             .one(self.db.conn())
@@ -498,7 +507,7 @@ impl Library {
             let path = join(&root.path, &name);
             // As in `hold`: promised first, looked up then.
             let Ok(promised) = self.promises.make(&path, For::New).await else { continue };
-            if !names_used(self.db.conn(), &root.path).await?.contains(&name.to_lowercase()) {
+            if !names_used(self.db.conn(), &root.path).await?.contains(&order_key(&name)) {
                 return Ok(HeldFolder { path, root_folder_id: root.id, _promised: promised });
             }
         }

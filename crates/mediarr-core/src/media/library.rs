@@ -483,6 +483,21 @@ fn is_whole_path(folder: &str) -> bool {
     folder.starts_with(['/', '\\']) || drive
 }
 
+/// The folder that is given for a version, checked as text; one that is empty counts as left
+/// out. The name of a folder is stored like other text. A whole path names a folder that is
+/// there already or is kept for the version, so not a letter of it may change: on many disks
+/// the two ways of writing `é` are two folders.
+pub(super) fn given_folder(folder: Option<&str>) -> Result<Option<String>> {
+    const WHAT: &str = "the folder of a version";
+    match folder.map(str::trim) {
+        Some(path) if is_whole_path(path) => {
+            text::check(WHAT, path, PATH_MAX)?;
+            Ok(Some(path.to_string()))
+        }
+        folder => text::optional(WHAT, folder, PATH_MAX),
+    }
+}
+
 /// One line of text that must be there; `missing` is what is said when it is not.
 fn named(what: &str, value: &str, max: usize, missing: &str) -> Result<String> {
     let text = text::line(what, value, max)?;
@@ -709,7 +724,7 @@ impl Library {
             )?),
             None => None,
         };
-        let folder = text::optional("the folder of a version", change.folder.as_deref(), PATH_MAX)?;
+        let folder = given_folder(change.folder.as_deref())?;
         if let Some(data) = &change.data {
             text::json("the settings of a version", data)?;
             if !data.is_object() {
@@ -1862,7 +1877,7 @@ async fn version_folder(
             let used = names_used(txn, &root.path).await?;
             candidates(wanted, None)
                 .find(|name| {
-                    !used.contains(&name.to_lowercase()) && !promises.is_promised(&join(&root.path, name))
+                    !used.contains(&text::order_key(name)) && !promises.is_promised(&join(&root.path, name))
                 })
                 .ok_or_else(|| Error::Internal(format!("there is no free folder name for {wanted}")))?
         }

@@ -12,6 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mediarr_fs::{FolderState, Fs, Identity};
+use unicode_normalization::UnicodeNormalization as _;
+
+use crate::text::order_key;
 
 /// How long a folder may take to answer before it is given up.
 pub const ANSWER_TIME_LIMIT: Duration = Duration::from_secs(20);
@@ -48,10 +51,11 @@ pub fn relation(path: &Path, other: &Path) -> Option<Relation> {
     }
 }
 
-/// Whether one of the texts begins with the other when upper and lower case do not count.
+/// Whether one of the texts begins with the other when upper and lower case and the way an
+/// accent is written do not count.
 fn begins_alike(a: &str, b: &str) -> bool {
-    let mut a = a.chars().flat_map(char::to_lowercase);
-    let mut b = b.chars().flat_map(char::to_lowercase);
+    let mut a = a.nfd().flat_map(char::to_lowercase);
+    let mut b = b.nfd().flat_map(char::to_lowercase);
     loop {
         match (a.next(), b.next()) {
             (Some(x), Some(y)) if x != y => return false,
@@ -164,8 +168,8 @@ impl Folders {
 
     /// As [`Folders::relation`], for one folder and many others: `seen` is where the folder is
     /// found, and in `other` links were already followed (see [`Folders::real`]). Asks the disk
-    /// only when two paths differ in nothing but upper and lower case, so it can be asked for
-    /// every folder of a library.
+    /// only when two paths differ in nothing but how their letters are written, so it can be
+    /// asked for every folder of a library.
     pub async fn relation_of_seen(&self, seen: &[Seen], other: &Path) -> Option<Relation> {
         for place in seen {
             if let Some(found) = self.relation_of_real(&place.path, other).await {
@@ -176,7 +180,7 @@ impl Folders {
     }
 
     /// How two paths without links lie to each other. Upper and lower case count only where the
-    /// disk tells them apart.
+    /// disk tells them apart, and so do the two ways of writing an accent.
     async fn relation_of_real(&self, path: &Path, other: &Path) -> Option<Relation> {
         if let Some(found) = relation(path, other) {
             return Some(found);
@@ -192,7 +196,7 @@ impl Folders {
         };
         let outer = outer.to_path_buf();
         let head: PathBuf = inner.components().take(depth.min(other_depth)).collect();
-        if head.to_string_lossy().to_lowercase() != outer.to_string_lossy().to_lowercase() {
+        if order_key(&head.to_string_lossy()) != order_key(&outer.to_string_lossy()) {
             return None;
         }
         let fs = self.fs.clone();
