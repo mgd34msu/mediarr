@@ -2,9 +2,10 @@
 //! archive, each subtitle file of which is offered on its own), and Bayflix and Vladoon Mooo
 //! (JSON searches).
 
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
-use base64::Engine;
 use serde_json::{Value, json};
 
 use super::util::{all, asked, attr, doc_all, first, jarr, jint, jstr, parse_html, re, text};
@@ -15,6 +16,46 @@ use crate::language::SubLang;
 use crate::video::{Video, sanitize};
 
 const ARCHIVE_CACHE: Duration = Duration::from_secs(24 * 3600);
+/// The most memory the kept archives take together.
+const ARCHIVE_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
+/// The archives downloaded while searching, for the download that follows. A search of a whole
+/// library fetches thousands of them, so the oldest make way for new ones.
+#[derive(Debug, Default)]
+struct Archives {
+    /// Oldest first.
+    kept: VecDeque<(String, Instant, Arc<[u8]>)>,
+    size: usize,
+}
+
+impl Archives {
+    fn get(&self, link: &str) -> Option<Arc<[u8]>> {
+        let (_, at, bytes) = self.kept.iter().find(|(kept, _, _)| kept == link)?;
+        (at.elapsed() < ARCHIVE_CACHE).then(|| bytes.clone())
+    }
+
+    fn keep(&mut self, link: &str, bytes: &[u8]) {
+        let size = &mut self.size;
+        self.kept.retain(|(kept, at, old)| {
+            let stays = kept != link && at.elapsed() < ARCHIVE_CACHE;
+            if !stays {
+                *size -= old.len();
+            }
+            stays
+        });
+        if bytes.len() > ARCHIVE_CACHE_BYTES {
+            return;
+        }
+        while self.size + bytes.len() > ARCHIVE_CACHE_BYTES {
+            let Some((_, _, old)) = self.kept.pop_front() else { break };
+            self.size -= old.len();
+        }
+        self.size += bytes.len();
+        self.kept.push_back((link.to_string(), Instant::now(), bytes.into()));
+    }
+}
+
+static ARCHIVES: LazyLock<Mutex<Archives>> = LazyLock::new(Mutex::default);
 
 /// A page as text: UTF-8, else Windows-1251 as the Bulgarian sites write.
 fn decode(bytes: &[u8]) -> String {
@@ -82,17 +123,14 @@ async fn archive_bytes(
     link: &str,
     fetch: impl std::future::Future<Output = PResult<Vec<u8>>>,
 ) -> PResult<Vec<u8>> {
-    let key = format!("archive:{link}");
-    if let Some(b) = cx
-        .recall_fresh(&key, ARCHIVE_CACHE)
-        .await
-        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
-    {
-        return Ok(b);
+    let key = format!("{}:{link}", cx.key);
+    let kept = ARCHIVES.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
+    if let Some(bytes) = kept {
+        return Ok(bytes.to_vec());
     }
     let bytes = fetch.await?;
     if archive::kind(&bytes).is_some() {
-        cx.remember_fresh(&key, base64::engine::general_purpose::STANDARD.encode(&bytes)).await;
+        ARCHIVES.lock().unwrap_or_else(|e| e.into_inner()).keep(&key, &bytes);
     }
     Ok(bytes)
 }
