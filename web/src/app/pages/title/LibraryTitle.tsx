@@ -29,6 +29,7 @@ import { ConfirmDialog, Dialog } from "@/ui/Dialog";
 import { Badge } from "@/ui/feedback";
 import { Switch } from "@/ui/form";
 import { Artwork } from "../MetadataSearch";
+import { fieldValueName, statusName } from "./status";
 import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
@@ -41,7 +42,7 @@ export function TitleHero({ title, type, actions, children }: { title: Title; ty
   const poster = pickDataImage(images, "poster", "cover", "thumb");
   const logo = pickDataImage(images, "clearlogo", "logo");
   const runtime = dataText(title, "runtime");
-  const facts = [title.year, runtime ? formatRuntime(Number(runtime)) || t("{minutes} mins", { minutes: runtime }) : undefined, dataText(title, "certification"), dataText(title, "status")].filter(
+  const facts = [title.year, runtime ? formatRuntime(Number(runtime)) || t("{minutes} mins", { minutes: runtime }) : undefined, dataText(title, "certification"), statusName(dataText(title, "status"))].filter(
     (fact) => fact !== undefined && fact !== null && fact !== "",
   );
   const ratings = dataRatings(title);
@@ -90,7 +91,7 @@ export function TitleFacts({ title, type, area }: { title: Title; type: MediaTyp
   const collection = dataCollection(title);
   const manages = useCan()("MANAGE_SETTINGS");
   const rows: [string, ReactNode][] = type.titleFields
-    .map((field): [string, ReactNode] => [field.label, dataText(title, field.key) ?? null])
+    .map((field): [string, ReactNode] => [field.label, fieldValueName(field, dataText(title, field.key)) ?? null])
     .filter(([, value]) => value !== null);
   const original = dataText(title, "originalTitle");
   if (original && original !== title.name) rows.unshift([t("Original title"), original]);

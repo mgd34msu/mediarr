@@ -27,6 +27,7 @@ import { VirtualDataList } from "@/ui/VirtualDataList";
 import { useWidth, useWindowVirtual } from "@/ui/virtual";
 import { Artwork, HitCard } from "./MetadataSearch";
 import { NotFound } from "./NotFound";
+import { fieldValueName, statusName } from "./title/status";
 import { TitleEditor } from "./title/TitleEditor";
 
 /**
@@ -86,10 +87,7 @@ function columns(type: MediaTypeDescriptor, stats: Stats): Column<Title>[] {
           id: `data.${field.key}`,
           header: field.label,
           wideOnly: true,
-          cell: (title) => {
-            const value = dataText(title, field.key);
-            return field.choices.find((choice) => choice.value === value)?.label ?? value ?? "";
-          },
+          cell: (title) => fieldValueName(field, dataText(title, field.key)) ?? "",
         }),
       ),
     {
@@ -184,7 +182,7 @@ function OverviewCard({ type, title, stats }: { type: MediaTypeDescriptor; title
   const poster = pickDataImage(dataImages(title), "poster", "cover", "thumb");
   const monitored = title.versions.some((version) => version.monitored);
   const square = moduleOf(type).artwork === "square";
-  const status = dataText(title, "status");
+  const status = statusName(dataText(title, "status"));
   const stat = stats?.get(title.id);
   const onDisk = stat && stat.fileCount > 0 ? formatBytes(stat.sizeOnDisk) : isMissing(stats, title.id) ? t("Missing") : undefined;
   return (
