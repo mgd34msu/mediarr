@@ -645,13 +645,30 @@ for their [local copies](#local-copies).
   [Fribb/anime-lists](https://github.com/Fribb/anime-lists) (`raw.githubusercontent.com`), at most
   once a day.
 
+## Notes on some settings
+
+- **Import lists that clean the library** (*Clean library level*, Settings › Import lists) do so only
+  when every enabled list was read whole; a list says when part of it is not known. The one level
+  holds for movies, series and music together.
+- **Scan after imports** (Settings › Media servers) asks the server for the folder that something was
+  imported into. A server that sees the files under another path is asked to look through its
+  libraries of that kind instead. To have it look at the one folder, set how the paths differ (*Map
+  Paths From* and *Map Paths To*) in a Plex or Emby / Jellyfin connection under Settings › Connect.
+  After a subtitle was changed, only a server that has the folder under the same path is asked, and a
+  library that is turned off in Mediarr never is.
+- **Import using a script** (Settings › Media management) runs your script in the middle of an
+  import. Until it ends, or is stopped after five minutes, Mediarr does not scan, rename, move or
+  delete files of the same movie, series or artist: a request for that is answered with status 409,
+  and a command such as `RescanSeries` waits. So the script must not wait for one. To have something
+  done after an import, use a *Custom Script* connection with the event for finished imports.
+
 ## Backups
 
 Mediarr backs itself up: a zip archive with the database (on PostgreSQL, one file of rows per
 table) and a copy of the configuration file with its secrets removed.
 
-- **On schedule**: every 7 days by default, kept 28 days (Settings › General, Backups; 0
-  days between backups turns them off).
+- **On schedule**: every 7 days, on Sunday at 3 in the morning, kept 28 days. Settings › General,
+  Backups changes all of that; 0 days between backups turns them off.
 - **By hand**: System › Backups › Back up now. Kept until you delete them.
 
 Backups are in `backups/` in the data directory unless another folder is set. Restore from
@@ -659,11 +676,20 @@ System › Backups, from a listed backup or an uploaded archive, then restart Me
 holds in memory describes the old data. On PostgreSQL the restore replaces the data in one
 transaction at once; on SQLite the checked copy waits and is put in place at the next start,
 before the database is opened (System › Backups shows a restore that is waiting, and can call
-it off).
+it off). On PostgreSQL the restore first waits up to half a minute for tasks that are running, and
+is refused, with nothing changed, when one takes longer. The update of the [local
+copies](#local-copies) is stopped, and goes on after the restart.
+
+A backup made in [safe mode](#safe-mode) of imported data holds the mark that keeps it there, so it
+is only restored in safe mode: start Mediarr with safe mode on, restore it, and lift safe mode again
+when you want to leave it.
 
 A backup is restored on the kind of database it was made on. One made with SQLite can be
 uploaded to an installation on PostgreSQL, and the other way round, but restoring it there is
 refused.
+
+When Mediarr does not start, or an older version is to take over again, `mediarr restore` does the
+same [from the command line](install.md#going-back-to-an-older-version).
 
 A backup does not hold your own indexer definitions: keep a copy of `Definitions/Custom/`, and
 put it into the data directory when you move.
