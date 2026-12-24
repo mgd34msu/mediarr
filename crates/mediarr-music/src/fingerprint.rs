@@ -52,6 +52,7 @@ pub async fn lookup(core: &Core, files: &[PathBuf]) -> Vec<Option<Vec<String>>> 
         return vec![None; files.len()];
     }
     let mut out = Vec::with_capacity(files.len());
+    let mut warned = false;
     for file in files {
         let Some((print, duration)) = fingerprint(core, &fpcalc, file).await else {
             out.push(None);
@@ -66,7 +67,13 @@ pub async fn lookup(core: &Core, files: &[PathBuf]) -> Vec<Option<Vec<String>>> 
                 out.push(Some(recordings));
             }
             Err(error) => {
-                tracing::debug!(file = %file.display(), %error, "AcoustID could not be asked");
+                // Once for all of them: what refuses one file most likely refuses every one.
+                if warned {
+                    tracing::debug!(file = %file.display(), %error, "AcoustID could not be asked");
+                } else {
+                    tracing::warn!(file = %file.display(), %error, "AcoustID could not be asked");
+                    warned = true;
+                }
                 out.push(None);
             }
         }
