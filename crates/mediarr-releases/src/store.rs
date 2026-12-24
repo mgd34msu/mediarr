@@ -233,7 +233,26 @@ macro_rules! migration {
 }
 
 pub fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Tables), Box::new(PendingReleases)]
+    vec![Box::new(Tables), Box::new(PendingReleases), Box::new(FeedInterval)]
+}
+
+// The feeds were read once an hour by default, which was stored at the first start. An hour is too
+// long for what an indexer lists, so a stored hour becomes the default of today.
+migration!(FeedInterval, "releases_0003_feed_interval");
+#[async_trait::async_trait]
+impl MigrationTrait for FeedInterval {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        m.get_connection()
+            .execute(
+                Query::update()
+                    .table("scheduled_task")
+                    .value("interval_secs", 15 * 60)
+                    .and_where(Expr::col("name").eq("RssSync"))
+                    .and_where(Expr::col("interval_secs").eq(60 * 60)),
+            )
+            .await?;
+        Ok(())
+    }
 }
 
 migration!(PendingReleases, "releases_0002_pending_releases");
