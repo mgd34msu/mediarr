@@ -45,11 +45,11 @@ const KEPT_RUNS: usize = 30;
 /// How long a run that did something is kept beyond those: the record of what was deleted.
 const KEPT_ACTING_DAYS: i64 = 90;
 
-/// The sources that titles carry ratings from.
-const RATING_SOURCES: [&str; 3] = ["tmdb", "tvmaze", "musicbrainz"];
-
 /// Media types whose titles cleanup rules can delete.
 const CLEANUP_TYPES: [&str; 2] = [mediarr_movies::MEDIA_TYPE, mediarr_tv::MEDIA_TYPE];
+
+/// The sources that titles of these types carry ratings from.
+const RATING_SOURCES: [&str; 2] = ["tmdb", "tvmaze"];
 
 /// Something a run found, before anything is done to it.
 #[derive(Debug, Clone)]
@@ -424,7 +424,7 @@ impl Maintenance {
                         };
                         if stored.is_none_or(|stored| stored.source != rating.source) {
                             return Err(Error::invalid(format!(
-                                "no title has a rating from {}; the sources are {}",
+                                "no film or series has a rating from {}; the sources are {}",
                                 rating.source,
                                 RATING_SOURCES.join(", ")
                             )));
