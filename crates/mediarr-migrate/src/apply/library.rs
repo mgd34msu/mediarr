@@ -6,9 +6,9 @@
 //! monitored state: two Radarr installs of the same movie give one movie with two versions.
 //! The files are recorded as they are on disk; nothing is moved, renamed or downloaded.
 
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 use mediarr_core::files::{MediaFile, NewMediaFile};
 use mediarr_core::media::library::{
@@ -23,11 +23,11 @@ use mediarr_releases::language::Language;
 use mediarr_releases::quality::{self, Revision, StoredQuality};
 use serde_json::{Map, Value, json};
 
-use super::basics::{real, tags_of};
+use super::basics::{real, root_folders_here, tags_of};
 use super::connect::availability;
 use super::quality::quality_id;
 use super::rank;
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, PlannedTitle};
 use crate::model::SourceApp;
 use crate::source::SourceData;
 use crate::value as v;
@@ -479,6 +479,31 @@ fn missing(
     }
 }
 
+/// The items a dry run would have added to a title.
+fn plan_items(
+    ctx: &mut Ctx,
+    items: &mut Vec<Item>,
+    title_id: i64,
+    parent_id: Option<i64>,
+    new: Vec<NewItem>,
+) {
+    for item in new {
+        let id = ctx.placeholder();
+        items.push(Item {
+            id,
+            title_id,
+            parent_id,
+            kind: item.kind,
+            number: item.number,
+            name: item.name,
+            foreign_id: item.foreign_id,
+            data: item.data,
+            monitored_in: Vec::new(),
+        });
+        plan_items(ctx, items, title_id, Some(id), item.children);
+    }
+}
+
 /// What has to change where the install has an item at another place than the title.
 #[derive(Default)]
 struct Moves {
@@ -813,15 +838,14 @@ fn stored_media(app: Option<SourceApp>, m: &Value) -> MediaInfo {
             ));
         }
     } else {
-        streams.extend(listed.iter().map(|s| {
-            audio(s, ["format", "codecId", "profile", "bitrate", "channels", "channelPositions"])
-        }));
+        streams.extend(
+            listed.iter().map(|s| {
+                audio(s, ["format", "codecId", "profile", "bitrate", "channels", "channelPositions"])
+            }),
+        );
     }
     streams.extend(v::arr(m, "subtitleStreams").iter().map(|s| {
-        stream(
-            "subtitle",
-            vec![("tags", text(s, "language").map(|l| serde_json::json!({ "language": l })))],
-        )
+        stream("subtitle", vec![("tags", text(s, "language").map(|l| serde_json::json!({ "language": l })))])
     }));
     let probe = serde_json::json!({
         "streams": streams,
@@ -831,8 +855,7 @@ fn stored_media(app: Option<SourceApp>, m: &Value) -> MediaInfo {
     info.schema_revision = 0;
     info.run_time = seconds(v::get(m, "runTime"));
     info.video_fps = v::f(m, "videoFps").filter(|fps| *fps > 0.0);
-    info.video_multi_view_count =
-        v::i32_of(m, "videoMultiViewCount").unwrap_or(info.video_multi_view_count);
+    info.video_multi_view_count = v::i32_of(m, "videoMultiViewCount").unwrap_or(info.video_multi_view_count);
     let hdr = v::get(m, "videoHdrFormat");
     let kind = hdr.and_then(|h| hdr_type(app, h));
     let some_hdr = kind.is_some()
@@ -1020,19 +1043,12 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         SourceApp::Sonarr => ReleaseKind::Episode,
         _ => ReleaseKind::Music,
     };
-    let mut roots: Vec<(String, i64)> =
-        ctx.core.root_folders().list(Some(media_type)).await?.into_iter().map(|r| (r.path, r.id)).collect();
-    if ctx.dry_run {
-        // Root folders the dry run would add.
-        for folder in src.list("rootFolder") {
-            if let (Some(id), Some(path)) = (v::source_id(folder), v::s(folder, "path"))
-                && let Some(target) = ctx.mapped(src, "rootFolder", &id)
-                && !roots.iter().any(|(p, _)| trimmed(p) == trimmed(&path))
-            {
-                roots.push((path, target));
-            }
-        }
-    }
+    let mut roots: Vec<(String, i64)> = root_folders_here(ctx)
+        .await?
+        .into_iter()
+        .filter(|r| r.media_type == media_type)
+        .map(|r| (r.path, r.id))
+        .collect();
     // The longest root first, so that a title goes to the innermost one.
     roots.sort_by_key(|(p, _)| std::cmp::Reverse(trimmed(p).len()));
     let mut real_roots = Vec::new();
@@ -1097,7 +1113,14 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             files.entry(owner).or_default().push(f);
         }
     }
-    let by_link = ctx.core.library().links_of(media_type, scheme_of(app)).await?;
+    let mut by_link = ctx.core.library().links_of(media_type, scheme_of(app)).await?;
+    // With the titles a dry run would have added.
+    by_link.extend(
+        ctx.planned_titles
+            .iter()
+            .filter(|((of, _), _)| of == media_type)
+            .map(|((_, link), title)| (link.clone(), title.id)),
+    );
     let mut lib = Library {
         app,
         media_type,
@@ -1240,6 +1263,8 @@ async fn title(
         Some(t) if ctx.dry_run => Some(t),
         _ => lib.by_link.get(&link_value.to_lowercase()).copied(),
     };
+    let key = (lib.media_type.to_string(), link_value.to_lowercase());
+    let planned = ctx.planned_titles.get(&key).cloned();
     let detail = match known.filter(|t| *t > 0) {
         Some(t) => match ctx.core.library().get_title(t).await {
             Ok(detail) => Some(detail),
@@ -1252,7 +1277,11 @@ async fn title(
     // Two installs in containers can call two folders by one name: the second one's titles are
     // not the version in the first one's folder.
     let own = ctx.mapped(src, "version", &source_id);
-    let versions = detail.as_ref().map(|d| d.title.versions.as_slice()).unwrap_or_default();
+    let versions = match (&planned, &detail) {
+        (Some(planned), _) => planned.versions.as_slice(),
+        (None, Some(detail)) => detail.title.versions.as_slice(),
+        (None, None) => &[],
+    };
     if let Some(other) = taken_by(ctx, src, lib, versions, own, &path) {
         let other = crate::source::key_of(lib.app, &other);
         ctx.tally.skipped(&src.key, "title", name, format!("{other} has it in the same folder, {path}"));
@@ -1318,53 +1347,97 @@ async fn title(
     let data = version_data(lib.app, record);
 
     if ctx.dry_run {
-        let title_id = match &detail {
-            Some(d) => d.title.id,
-            None => known.unwrap_or_else(|| ctx.placeholder()),
-        };
-        let found = own
-            .and_then(|id| versions.iter().find(|v| v.id == id))
-            .or_else(|| versions.iter().find(|v| trimmed(&v.path) == trimmed(&path)));
-        if detail.is_some() || known.is_some() {
+        // What was remembered of a title that is gone since counts for nothing.
+        if detail.is_some() || planned.is_some() {
             ctx.tally.merged(&src.key, "title");
         } else {
             ctx.tally.imported(&src.key, "title");
         }
-        if found.is_some() || ctx.mapped(src, "version", &source_id).is_some() {
+        let mut here = match (planned, detail) {
+            (Some(planned), _) => planned,
+            (None, Some(d)) => PlannedTitle {
+                id: d.title.id,
+                name: d.title.name,
+                year: d.title.year,
+                versions: d.title.versions,
+                items: d.items,
+            },
+            (None, None) => PlannedTitle {
+                id: ctx.placeholder(),
+                name: name.to_string(),
+                year: v::i32_of(record, "year"),
+                versions: Vec::new(),
+                items: Vec::new(),
+            },
+        };
+        let title_id = here.id;
+        let found = own
+            .and_then(|id| here.versions.iter().position(|v| v.id == id))
+            .or_else(|| here.versions.iter().position(|v| trimmed(&v.path) == trimmed(&path)));
+        if found.is_some() {
             ctx.tally.merged(&src.key, "version");
         } else {
             ctx.tally.imported(&src.key, "version");
         }
+        let mut moves = Moves::default();
+        follow_moves(&mut here.items, None, &nodes, &mut moves);
+        let mut new_items = Vec::new();
         let mut matched = 0;
-        if let Some(d) = &detail {
-            let mut items = d.items.clone();
-            let mut moves = Moves::default();
-            follow_moves(&mut items, None, &nodes, &mut moves);
-            let mut out = Vec::new();
-            missing(&items, None, &nodes, &mut out, &mut matched);
-            matched -= moves.parents.len();
-        }
+        missing(&here.items, None, &nodes, &mut new_items, &mut matched);
+        let matched = matched.saturating_sub(moves.parents.len());
         for _ in 0..matched {
             ctx.tally.merged(&src.key, "item");
         }
         for _ in matched..item_count {
             ctx.tally.imported(&src.key, "item");
         }
+        for (parent, new) in new_items {
+            plan_items(ctx, &mut here.items, title_id, parent, new);
+        }
+        let version = match found {
+            Some(at) => {
+                // A version keeps its own folder where the install's is in no root folder here.
+                let version = &mut here.versions[at];
+                if !detached {
+                    version.path.clone_from(&path);
+                }
+                version.clone()
+            }
+            None => {
+                let wanted = version_name(src, &lib.default_version);
+                let taken = here.versions.iter().any(|v| v.name.eq_ignore_ascii_case(&wanted));
+                let version = Version {
+                    id: ctx.placeholder(),
+                    title_id,
+                    name: if taken { format!("{wanted} ({})", src.key) } else { wanted },
+                    position: i32::try_from(here.versions.len()).unwrap_or(i32::MAX),
+                    profile_id: profile,
+                    root_folder_id: (!detached).then_some(root_id),
+                    path: path.clone(),
+                    monitored,
+                    data,
+                    tags,
+                    added_at: mediarr_db::now(),
+                };
+                here.versions.push(version.clone());
+                version
+            }
+        };
         let mut item_of = HashMap::new();
         sources_of(&nodes, &mut item_of);
-        // A version keeps its own folder where the install's is in no root folder here.
-        let kept = found.filter(|_| detached);
         let adopting = Adopting {
             title_id,
             title: name,
-            version_id: found.map(|v| v.id),
-            root_folder_id: found.and_then(|v| v.root_folder_id),
-            rooted: !detached || kept.is_some_and(|v| v.root_folder_id.is_some()),
-            folder: kept.map_or(path.as_str(), |v| v.path.as_str()),
+            version_id: Some(version.id).filter(|id| *id > 0),
+            root_folder_id: version.root_folder_id,
+            rooted: !detached || version.root_folder_id.is_some(),
+            folder: &version.path,
             folders: Folders { named: &named, rooted: &path },
         };
         adopt_files(ctx, src, lib, &adopting, &source_files, &item_of).await?;
         ctx.remember(src, "title", &source_id, title_id).await?;
+        ctx.remember(src, "version", &source_id, version.id).await?;
+        ctx.planned_titles.insert(key, here);
         lib.by_link.insert(link_value.to_lowercase(), title_id);
         return Ok(());
     }
@@ -1745,7 +1818,8 @@ async fn adopt_files(
             }
         }
         if ctx.dry_run {
-            match existing.map(|f| f.id).or_else(|| ctx.mapped(src, "mediaFile", &file_id)) {
+            ctx.planned_files.insert(format!("{}/{relative_path}", trimmed(version.folder)));
+            match existing {
                 Some(_) => ctx.tally.merged(&src.key, "mediaFile"),
                 None => ctx.tally.imported(&src.key, "mediaFile"),
             }

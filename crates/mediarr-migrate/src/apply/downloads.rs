@@ -15,11 +15,11 @@ use mediarr_downloads::Downloads;
 use mediarr_downloads::fields::{Field, FieldKind};
 use mediarr_downloads::mappings::RemotePathMappingInput;
 use mediarr_downloads::store::{
-    Checked, DownloadClientInput, DownloadClientKind, DownloadClientView, Store,
+    Checked, DownloadClientHealth, DownloadClientInput, DownloadClientKind, DownloadClientView, Store,
 };
 use serde_json::{Map, Value, json};
 
-use super::basics::{real, tags_of};
+use super::basics::tags_of;
 use super::fields::{Numbered, numbered};
 use super::{free_name, rank};
 use crate::ctx::Ctx;
@@ -268,6 +268,45 @@ async fn save_unfinished(
     Ok(view)
 }
 
+/// The client a dry run would have stored, as it would be given out: every setting at its
+/// value or its default, passwords masked.
+fn would_be(kind: &DownloadClientKind, id: i64, input: DownloadClientInput) -> DownloadClientView {
+    let mut settings: Map<String, Value> =
+        kind.fields.iter().map(|f| (f.key.clone(), f.default.clone())).collect();
+    if let Value::Object(given) = input.settings {
+        settings.extend(given);
+    }
+    for field in kind.fields.iter().filter(|f| matches!(f.kind, FieldKind::Password)) {
+        if let Some(value) = settings.get_mut(&field.key)
+            && value.as_str().is_some_and(|s| !s.is_empty())
+        {
+            *value = json!("********");
+        }
+    }
+    let now = mediarr_db::now();
+    DownloadClientView {
+        id,
+        name: input.name,
+        implementation: input.implementation,
+        implementation_name: kind.name.clone(),
+        protocol: kind.protocol,
+        enable: input.enable,
+        priority: input.priority,
+        remove_completed_downloads: input.remove_completed_downloads,
+        remove_failed_downloads: input.remove_failed_downloads,
+        settings: Value::Object(settings),
+        tags: input.tags,
+        health: DownloadClientHealth {
+            failing_since: None,
+            last_failure: None,
+            disabled_till: None,
+            last_error: None,
+        },
+        created_at: now,
+        updated_at: now,
+    }
+}
+
 pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let mut records: Vec<&Value> = src.list("downloadClient").iter().collect();
     ctx.tally.found(&src.key, "downloadClient", records.len());
@@ -282,7 +321,10 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let scope = app.media_type().unwrap_or("other");
     let service = downloads(ctx)?;
     let kinds = service.kinds();
-    let mut existing: Vec<DownloadClientView> = service.clients().await?;
+    let mut existing: Vec<DownloadClientView> = match ctx.planned("downloadClient") {
+        Some(clients) => clients,
+        None => service.clients().await?,
+    };
     // The clients records of this install became in this run.
     let mut given: HashSet<i64> = HashSet::new();
     for record in records {
@@ -402,8 +444,8 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 found_by_name = found.is_some();
                 found
             });
-        let by_name = found_by_name
-            || target.is_some() && ctx.mapped(src, BY_NAME, &id) == target && before == target;
+        let by_name =
+            found_by_name || target.is_some() && ctx.mapped(src, BY_NAME, &id) == target && before == target;
         let area = format!("download client: {name}");
         let current = target.and_then(|t| existing.iter().find(|c| c.id == t));
         let input = match current {
@@ -461,7 +503,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 let mut all_tags = current.tags.clone();
                 all_tags.retain(|t| !others.contains(t) || tags.contains(t));
                 if owners.is_empty() {
-                    all_tags.extend(real(tags.clone()));
+                    all_tags.extend(ctx.kept_tags(tags.clone()));
                     all_tags.sort_unstable();
                     all_tags.dedup();
                 } else if !tags.iter().all(|t| all_tags.contains(t)) {
@@ -511,7 +553,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     remove_completed_downloads: v::b(record, "removeCompletedDownloads").unwrap_or(true),
                     remove_failed_downloads: v::b(record, "removeFailedDownloads").unwrap_or(true),
                     settings: Value::Object(settings),
-                    tags: real(tags.clone()),
+                    tags: ctx.kept_tags(tags.clone()),
                 }
             }
         };
@@ -531,6 +573,8 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             if by_name {
                 ctx.remember(src, BY_NAME, &id, stand_in).await?;
             }
+            existing.retain(|c| c.id != stand_in);
+            existing.push(would_be(kind, stand_in, input));
             continue;
         }
         let missing = match input.settings.as_object() {
@@ -577,6 +621,7 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Err(e) => ctx.tally.failed(&src.key, "downloadClient", &name, e.to_string()),
         }
     }
+    ctx.plan("downloadClient", existing);
     Ok(())
 }
 
@@ -598,9 +643,10 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             m.host.eq_ignore_ascii_case(&host)
                 && m.remote_path.trim_end_matches(['/', '\\']) == remote.trim_end_matches(['/', '\\'])
         });
-        if let Some(found) = same {
+        let pair = format!("{host}\n{}", remote.trim_end_matches(['/', '\\']));
+        if let Some(found) = same.map(|m| m.id).or_else(|| ctx.planned_named("remotePathMapping", &pair)) {
             ctx.tally.merged(&src.key, "remotePathMapping");
-            ctx.remember(src, "remotePathMapping", &id, found.id).await?;
+            ctx.remember(src, "remotePathMapping", &id, found).await?;
             continue;
         }
         if ctx.dry_run {
@@ -609,6 +655,7 @@ pub async fn mappings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.imported(&src.key, "remotePathMapping");
                     let stand_in = ctx.placeholder();
                     ctx.remember(src, "remotePathMapping", &id, stand_in).await?;
+                    ctx.plan_name("remotePathMapping", &pair, stand_in);
                 }
                 _ => ctx.tally.skipped(
                     &src.key,

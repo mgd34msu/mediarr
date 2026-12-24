@@ -1,17 +1,18 @@
 //! Jellyseerr and Overseerr: request settings, users with their permissions, requests,
 //! issues with their comments; and the media servers they and the other installs know.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mediarr_core::{Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter};
 use mediarr_mediaservers::entity::server as server_row;
+use mediarr_releases::profiles::QualityProfile;
 use mediarr_users::entity::{comment, issue, request, request_item, user};
 use mediarr_users::permissions;
 use serde_json::{Map, Value, json};
 
-use super::basics::root_at;
+use super::basics::{root_at, root_folders_here};
 use crate::ctx::{Ctx, upsert};
 use crate::model::SourceApp;
 use crate::source::SourceData;
@@ -33,6 +34,19 @@ struct Known {
 
 async fn known(ctx: &Ctx) -> Result<Known> {
     let mut out = Known { by_tmdb: HashMap::new(), by_tvdb: HashMap::new() };
+    // Those a dry run would have added.
+    for ((media_type, link), title) in &ctx.planned_titles {
+        let named = (title.id, title.name.clone(), title.year);
+        match media_type.as_str() {
+            "movie" => {
+                out.by_tmdb.insert((media_type.clone(), link.clone()), named);
+            }
+            "series" => {
+                out.by_tvdb.insert(link.clone(), named);
+            }
+            _ => {}
+        }
+    }
     for media_type in ["movie", "series"] {
         if ctx.core.library().registry().get(media_type).is_none() {
             continue;
@@ -103,14 +117,16 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         // The Radarr and Sonarr servers Seerr sends requests to: their folders and profiles
         // become the request defaults of each media type, a 4K server the 4K defaults.
-        let roots = ctx.core.root_folders().list(None).await?;
+        let roots = root_folders_here(ctx).await?;
         let releases = ctx.core.service::<mediarr_releases::service::Releases>();
         for (kind, media_type) in [("seerrRadarr", "movie"), ("seerrSonarr", "series")] {
             let Some(media) = obj.get_mut("media").and_then(Value::as_object_mut) else { break };
             let Some(defaults) = media.get_mut(media_type).and_then(Value::as_object_mut) else { continue };
-            let profiles = match &releases {
-                Some(r) => r.quality_profiles(media_type).await.unwrap_or_default(),
-                None => Vec::new(),
+            let planned = ctx.planned::<QualityProfile>(&format!("qualityProfile:{media_type}"));
+            let profiles = match (planned, &releases) {
+                (Some(planned), _) => planned,
+                (None, Some(r)) => r.quality_profiles(media_type).await.unwrap_or_default(),
+                (None, None) => Vec::new(),
             };
             for server in src.list(kind) {
                 let four_k = v::flag(server, "is4k");
@@ -220,6 +236,35 @@ fn user_type_of(record: &Value) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// What of a user of Mediarr tells who a user of Seerr is.
+#[derive(Debug, Clone)]
+struct Account {
+    id: i64,
+    is_owner: bool,
+    username_key: String,
+    email_key: Option<String>,
+    plex_id: Option<String>,
+    server_user: Option<String>,
+}
+
+impl From<user::Model> for Account {
+    fn from(row: user::Model) -> Self {
+        Account {
+            id: row.id,
+            is_owner: row.is_owner,
+            username_key: row.username_key,
+            email_key: row.email_key,
+            plex_id: row.plex_id,
+            server_user: row.media_server_user_id,
+        }
+    }
+}
+
+/// Whether both say something, and not the same.
+fn differs(a: &Option<String>, b: &Option<String>) -> bool {
+    a.is_some() && b.is_some() && a != b
+}
+
 pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let records = src.list("user");
     ctx.tally.found(&src.key, "user", records.len());
@@ -227,7 +272,12 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let conn = ctx.core.db().conn().clone();
-    let all = user::Entity::find().all(&conn).await?;
+    let mut all: Vec<Account> = match ctx.planned("user") {
+        Some(accounts) => accounts,
+        None => user::Entity::find().all(&conn).await?.into_iter().map(Account::from).collect(),
+    };
+    // The users records of this install are already.
+    let mut claimed: HashSet<i64> = ctx.mapped_all(src, "user").into_values().collect();
     let mut warned_passwords = false;
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
@@ -251,14 +301,23 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             .or_else(|| email_key.as_ref().and_then(|k| all.iter().find(|u| u.email_key.as_ref() == Some(k))))
             .or_else(|| plex_id.as_ref().and_then(|p| all.iter().find(|u| u.plex_id.as_ref() == Some(p))))
             .or_else(|| {
-                server_user
-                    .as_ref()
-                    .and_then(|s| all.iter().find(|u| u.media_server_user_id.as_ref() == Some(s)))
+                server_user.as_ref().and_then(|s| all.iter().find(|u| u.server_user.as_ref() == Some(s)))
             })
-            .or_else(|| all.iter().find(|u| u.username_key == username_key));
+            .or_else(|| {
+                // A name alone says little: not the user another record of this install is, nor
+                // one with another address or Plex account.
+                all.iter().find(|u| {
+                    u.username_key == username_key
+                        && !claimed.contains(&u.id)
+                        && !differs(&u.email_key, &email_key)
+                        && !differs(&u.plex_id, &plex_id)
+                })
+            })
+            .map(|u| u.id);
         if let Some(existing) = found {
             ctx.tally.merged(&src.key, "user");
-            ctx.remember(src, "user", &id, existing.id).await?;
+            ctx.remember(src, "user", &id, existing).await?;
+            claimed.insert(existing);
             continue;
         }
         let raw_permissions = v::i(record, "permissions").unwrap_or(0);
@@ -283,19 +342,45 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 "passwords are not imported (they are stored in a form Mediarr does not use); local users set a new password",
             );
         }
+        // A user name another user of Mediarr has gets the install's key added.
+        let base: String = username.chars().take(150).collect();
+        let username = std::iter::once(base.clone())
+            .chain(std::iter::once(format!("{base}-{}", src.key)))
+            .chain((2..).map(|n| format!("{base}-{}-{n}", src.key)))
+            .find(|name| {
+                let key = mediarr_core::text::id_key(name);
+                !all.iter().any(|u| u.username_key == key)
+            })
+            .unwrap_or_else(|| base.clone());
+        if username != base {
+            ctx.tally.unmapped(
+                &src.key,
+                format!("user: {}", email.as_deref().unwrap_or(&base)),
+                "username",
+                Some(username.clone()),
+                "another user has this name, so this one was added under another",
+            );
+        }
+        let mut account = Account {
+            id: 0,
+            is_owner: make_owner,
+            username_key: mediarr_core::text::id_key(&username),
+            email_key: email_key.clone(),
+            plex_id: plex_id.clone(),
+            server_user: server_user.clone(),
+        };
         if ctx.dry_run {
             ctx.tally.imported(&src.key, "user");
-            let stand_in = ctx.placeholder();
-            ctx.remember(src, "user", &id, stand_in).await?;
+            account.id = ctx.placeholder();
+            ctx.remember(src, "user", &id, account.id).await?;
+            claimed.insert(account.id);
+            all.push(account);
             continue;
         }
-        // A user name another user of Mediarr has gets the install's key added.
-        let taken = all.iter().any(|u| u.username_key == username_key);
-        let username = if taken { format!("{username}-{}", src.key) } else { username };
         let now = mediarr_db::now();
         let row = user::ActiveModel {
-            username_key: Set(mediarr_core::text::id_key(&username)),
-            username: Set(username.chars().take(200).collect()),
+            username_key: Set(account.username_key.clone()),
+            username: Set(username.clone()),
             email_key: Set(email_key.clone()),
             email: Set(email.clone()),
             display_name: Set(v::s(record, "displayName").filter(|d| !d.is_empty())),
@@ -338,10 +423,14 @@ pub async fn users(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Ok(saved) => {
                 ctx.tally.imported(&src.key, "user");
                 ctx.note_key(key, saved.id);
+                account.id = saved.id;
+                claimed.insert(saved.id);
+                all.push(account);
             }
             Err(e) => ctx.tally.failed(&src.key, "user", &username, e.to_string()),
         }
     }
+    ctx.plan("user", all);
     Ok(())
 }
 
@@ -759,6 +848,12 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let same = existing.iter().find(|s| {
             s.kind == server.kind && s.host.eq_ignore_ascii_case(&server.host) && s.port == server.port
         });
+        let address = format!("{}|{}|{}", server.kind, server.host, server.port);
+        if let Some(planned) = ctx.planned_named("mediaServer", &address) {
+            ctx.tally.merged(&src.key, "mediaServer");
+            ctx.remember(src, "mediaServer", &server.source_id, planned).await?;
+            continue;
+        }
         if let Some(same) = same {
             ctx.tally.merged(&src.key, "mediaServer");
             // A token the server lacked is filled in.
@@ -785,6 +880,8 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         if ctx.dry_run {
             ctx.tally.imported(&src.key, "mediaServer");
+            let stand_in = ctx.placeholder();
+            ctx.plan_name("mediaServer", &address, stand_in);
             continue;
         }
         let taken = server_row::Entity::find()

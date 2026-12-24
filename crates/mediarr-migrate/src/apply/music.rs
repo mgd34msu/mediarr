@@ -62,7 +62,8 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let target = ctx
             .mapped(src, "metadataProfile", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
-            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id));
+            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id))
+            .or_else(|| ctx.planned_named("metadataProfile", &name));
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -75,6 +76,7 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember(src, "metadataProfile", &id, stand_in).await?;
+            ctx.plan_name("metadataProfile", &name, stand_in);
             continue;
         }
         let outcome = match target {

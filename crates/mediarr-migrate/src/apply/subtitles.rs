@@ -255,7 +255,8 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let target = ctx
             .mapped(src, "subtitleProfile", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
-            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id));
+            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id))
+            .or_else(|| ctx.planned_named("subtitleProfile", &name));
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -268,6 +269,7 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember(src, "subtitleProfile", &id, stand_in).await?;
+            ctx.plan_name("subtitleProfile", &name, stand_in);
             continue;
         }
         let outcome = match target {
@@ -354,16 +356,21 @@ pub async fn providers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         let on = enabled.contains(&provider.key);
         let input = SubtitleProviderInput { enabled: on, priority: i32::try_from(n).unwrap_or(0), values };
-        if ctx.dry_run {
-            if provider.enabled || !provider.values.is_empty() {
+        // One that was set up here already is written over, not added.
+        let set_up = provider.enabled || !provider.values.is_empty();
+        let tallied = |ctx: &mut Ctx| {
+            if set_up {
                 ctx.tally.merged(&src.key, "subtitleProvider");
             } else {
                 ctx.tally.imported(&src.key, "subtitleProvider");
             }
+        };
+        if ctx.dry_run {
+            tallied(ctx);
             continue;
         }
         match service.save_provider(&provider.key, input.clone()).await {
-            Ok(_) => ctx.tally.imported(&src.key, "subtitleProvider"),
+            Ok(_) => tallied(ctx),
             Err(e) if on => {
                 // Saved switched off, so that its settings are kept for when the rest is filled in.
                 let mut off = input;
@@ -417,8 +424,12 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             }
         }
     }
-    let by_path: HashMap<String, (i64, i64)> =
+    let mut by_path: HashMap<String, (i64, i64)> =
         files.iter().map(|f| (path_key(&f.path), (f.id, f.title_id))).collect();
+    // The files a dry run would have recorded.
+    for path in &ctx.planned_files {
+        by_path.entry(path_key(path)).or_insert((0, 0));
+    }
     let mut batch: Vec<(MapKey, history_row::ActiveModel)> = Vec::new();
     for (n, record) in records.iter().enumerate() {
         let of = v::text(record, "_of");

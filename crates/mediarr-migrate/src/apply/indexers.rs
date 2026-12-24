@@ -13,8 +13,8 @@ use mediarr_core::{Error, Result};
 use mediarr_db::sea_orm::ActiveValue::Set;
 use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait};
 use mediarr_indexers::service::{
-    AppProfile, AppProfileInput, FieldValue, IndexerInput, IndexerResource, IndexerSchema, Indexers, ProxyInput,
-    DOWNLOAD_CLIENT_FIELD, REQUIRED_FLAGS,
+    AppProfile, AppProfileInput, DOWNLOAD_CLIENT_FIELD, FieldValue, IndexerInput, IndexerResource,
+    IndexerSchema, Indexers, ProxyInput, REQUIRED_FLAGS,
 };
 use mediarr_indexers::store::indexer;
 use mediarr_releases::ReleaseKind;
@@ -222,7 +222,8 @@ pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let target = ctx
             .mapped(src, "appProfile", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
-            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id));
+            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id))
+            .or_else(|| ctx.planned_named("appProfile", &name));
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -235,6 +236,7 @@ pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember(src, "appProfile", &id, stand_in).await?;
+            ctx.plan_name("appProfile", &name, stand_in);
             continue;
         }
         let outcome = match target {
@@ -288,7 +290,8 @@ pub async fn proxies(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let target = ctx
             .mapped(src, "indexerProxy", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
-            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id));
+            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id))
+            .or_else(|| ctx.planned_named("indexerProxy", &name));
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -301,6 +304,7 @@ pub async fn proxies(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember(src, "indexerProxy", &id, stand_in).await?;
+            ctx.plan_name("indexerProxy", &name, stand_in);
             continue;
         }
         let outcome = match target {
@@ -452,6 +456,42 @@ impl Present {
         }
     }
 
+    /// What a dry run would have stored: the settings at their values or defaults, secrets
+    /// masked as they are when an indexer is read.
+    fn would_be(
+        schema: &IndexerSchema,
+        current: Option<&Present>,
+        id: i64,
+        input: IndexerInput,
+        uses: Uses,
+    ) -> Self {
+        let mut fields: Map<String, Value> = match current {
+            Some(current) => current.fields.clone(),
+            None => schema.fields.iter().map(|f| (f.name.clone(), f.value.clone())).collect(),
+        };
+        fields.extend(input.fields.into_iter().map(|f| (f.name, f.value)));
+        for field in schema.fields.iter().filter(|f| f.secret) {
+            if let Some(value) = fields.get_mut(&field.name)
+                && value.as_str().is_some_and(|s| !s.is_empty())
+            {
+                *value = Value::from("********");
+            }
+        }
+        Present {
+            id,
+            name: input.name,
+            implementation: input.implementation,
+            definition: input.definition,
+            enable: input.enable,
+            redirect: input.redirect,
+            priority: input.priority,
+            app_profile_id: input.app_profile_id,
+            uses,
+            fields,
+            tags: input.tags,
+        }
+    }
+
     /// Whether it is the site at `url`; the addresses of a Cardigann definition are all one.
     fn reaches(&self, url: &str) -> bool {
         let own = base_url(&self.fields);
@@ -477,7 +517,10 @@ struct Joining<'a> {
 /// up too. Lists of categories are joined, what nobody had set is filled in, and a setting
 /// both have differently stays, unless the record's install goes first. Those that stay are
 /// returned as their name, the record's value and the one kept.
-fn join_fields(joining: &Joining<'_>, fields: Vec<FieldValue>) -> (Vec<FieldValue>, Vec<(String, Value, Value)>) {
+fn join_fields(
+    joining: &Joining<'_>,
+    fields: Vec<FieldValue>,
+) -> (Vec<FieldValue>, Vec<(String, Value, Value)>) {
     let mut out = Vec::new();
     let mut kept = Vec::new();
     for field in fields {
@@ -558,8 +601,10 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
     let service = indexers(ctx)?;
     let schemas = service.schema();
     let profiles = service.profiles().await?;
-    let mut existing: Vec<Present> =
-        service.list().await?.into_iter().map(|r| Present::new(r, &profiles)).collect();
+    let mut existing: Vec<Present> = match ctx.planned("indexer") {
+        Some(present) => present,
+        None => service.list().await?.into_iter().map(|r| Present::new(r, &profiles)).collect(),
+    };
     // The indexers records of this install became in this run.
     let mut given: HashSet<i64> = HashSet::new();
     for record in records {
@@ -655,7 +700,9 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             tags: real(tags.clone()),
         };
         let same_kind = |p: &Present| {
-            !given.contains(&p.id) && p.implementation == input.implementation && p.definition == input.definition
+            !given.contains(&p.id)
+                && p.implementation == input.implementation
+                && p.definition == input.definition
         };
         let before = ctx
             .mapped(src, "indexer", &id)
@@ -700,7 +747,9 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
                     }
                 } else {
                     let leads = before.is_some()
-                        && owners.iter().all(|(a, i)| rank(src.app.unwrap_or(*a), &src.instance) < rank(*a, i));
+                        && owners
+                            .iter()
+                            .all(|(a, i)| rank(src.app.unwrap_or(*a), &src.instance) < rank(*a, i));
                     let joining = Joining {
                         have: &current.fields,
                         schema,
@@ -776,13 +825,16 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             };
             given.insert(stand_in);
             ctx.remember(src, "indexer", &id, stand_in).await?;
+            let current = existing.iter().find(|p| p.id == stand_in);
+            let present = Present::would_be(schema, current, stand_in, input, joined_uses);
+            existing.retain(|p| p.id != stand_in);
+            existing.push(present);
             continue;
         }
         let current = target.and_then(|t| existing.iter().find(|p| p.id == t)).cloned();
         let mut settings = current.as_ref().map(|p| p.fields.clone()).unwrap_or_default();
         settings.extend(input.fields.iter().map(|f| (f.name.clone(), f.value.clone())));
-        let missing =
-            v::unfilled(schema.fields.iter().map(|f| f.name.as_str()), &fields_masked, &settings);
+        let missing = v::unfilled(schema.fields.iter().map(|f| f.name.as_str()), &fields_masked, &settings);
         let mut unfinished = false;
         let mut outcome = match target {
             Some(t) => service.update(t, input.clone()).await,
@@ -822,6 +874,7 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
             Err(e) => ctx.tally.failed(&src.key, "indexer", &name, e.to_string()),
         }
     }
+    ctx.plan("indexer", existing);
     Ok(())
 }
 
@@ -838,6 +891,11 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     let service = indexers(ctx)?;
     let existing = service.list().await?;
+    // Those of this run are only planned in a dry run.
+    let names: Vec<(i64, String)> = match ctx.planned::<Present>("indexer") {
+        Some(present) => present.into_iter().map(|p| (p.id, p.name)).collect(),
+        None => existing.iter().map(|r| (r.id, r.name.clone())).collect(),
+    };
     for (record, wanted) in pinned {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -846,7 +904,7 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         // One Prowlarr synced into this install is here under Prowlarr's name for it.
         let synced = || {
             let plain = v::fold(name.trim_end_matches("(Prowlarr)"));
-            existing.iter().find(|r| v::fold(&r.name) == plain).map(|r| r.id)
+            names.iter().find(|(_, name)| v::fold(name) == plain).map(|(id, _)| *id)
         };
         let Some(indexer) = own.or_else(synced) else {
             ctx.tally.unmapped(
@@ -868,16 +926,16 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
             continue;
         };
-        if ctx.dry_run {
-            continue;
-        }
-        let Some(current) = existing.iter().find(|r| r.id == indexer) else { continue };
-        let now = current
-            .fields
-            .iter()
-            .find(|f| f.name == DOWNLOAD_CLIENT_FIELD)
-            .and_then(|f| v::as_i64(&f.value))
-            .filter(|c| *c > 0);
+        let current = existing.iter().find(|r| r.id == indexer);
+        let pinned_to = indexer.to_string();
+        let now = ctx.planned_named("indexerPin", &pinned_to).or_else(|| {
+            current?
+                .fields
+                .iter()
+                .find(|f| f.name == DOWNLOAD_CLIENT_FIELD)
+                .and_then(|f| v::as_i64(&f.value))
+                .filter(|c| *c > 0)
+        });
         if now == Some(client) {
             continue;
         }
@@ -892,6 +950,11 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
             continue;
         }
+        if ctx.dry_run {
+            ctx.plan_name("indexerPin", &pinned_to, client);
+            continue;
+        }
+        let Some(current) = current else { continue };
         let input = IndexerInput {
             name: current.name.clone(),
             implementation: current.implementation.clone(),
@@ -907,7 +970,13 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             tags: current.tags.clone(),
         };
         if let Err(e) = service.update(indexer, input).await {
-            ctx.tally.unmapped(&src.key, area, DOWNLOAD_CLIENT_FIELD, Some(wanted.to_string()), e.to_string());
+            ctx.tally.unmapped(
+                &src.key,
+                area,
+                DOWNLOAD_CLIENT_FIELD,
+                Some(wanted.to_string()),
+                e.to_string(),
+            );
         }
     }
     Ok(())

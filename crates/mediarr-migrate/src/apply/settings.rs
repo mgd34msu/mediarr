@@ -78,7 +78,11 @@ pub async fn naming(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let Some(source) = src.object("naming") else { return Ok(()) };
     ctx.tally.found(&src.key, "naming", 1);
     let releases = releases(ctx)?;
-    let current = releases.naming(media_type).await?;
+    let sort = format!("naming:{media_type}");
+    let current: NamingConfig = match ctx.planned(&sort).and_then(|kept| kept.into_iter().next()) {
+        Some(config) => config,
+        None => releases.naming(media_type).await?,
+    };
     let mut doc = serde_json::to_value(&current).map_err(|e| Error::Internal(e.to_string()))?;
     let Some(obj) = doc.as_object_mut() else { return Ok(()) };
     let rename_key = match app {
@@ -146,8 +150,21 @@ pub async fn naming(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         return Ok(());
     }
-    if ctx.dry_run {
+    // Nothing to store, so nothing to check either.
+    if config == current {
         ctx.tally.merged(&src.key, "naming");
+        return Ok(());
+    }
+    if ctx.dry_run {
+        let kind = releases.kind_of(media_type)?;
+        let config = config.completed(kind);
+        match config.validate(kind) {
+            Ok(()) => {
+                ctx.tally.merged(&src.key, "naming");
+                ctx.plan(sort, vec![config]);
+            }
+            Err(e) => ctx.tally.failed(&src.key, "naming", "naming", e),
+        }
         return Ok(());
     }
     match releases.set_naming(media_type, config).await {
@@ -392,7 +409,9 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     sections.dedup();
     let mut failed = false;
     for section in sections {
-        let Ok(stored) = ctx.core.settings().get_named(section) else {
+        let sort = format!("settings:{section}");
+        let planned = ctx.planned::<Value>(&sort).and_then(|docs| docs.into_iter().next());
+        let Ok(stored) = planned.map_or_else(|| ctx.core.settings().get_named(section), Ok) else {
             for (_, key, value) in wanted.iter().filter(|(s, _, _)| *s == section) {
                 ctx.tally.unmapped(
                     &src.key,
@@ -405,7 +424,7 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let mut doc: Map<String, Value> = stored.as_object().cloned().unwrap_or_default();
-        let first = ctx.marks.insert(format!("settings:{section}"));
+        let first = ctx.marks.insert(sort.clone());
         let mut changed = false;
         for (_, key, value) in wanted.iter().filter(|(s, _, _)| *s == section) {
             if doc.get(*key) == Some(value) {
@@ -424,10 +443,9 @@ pub async fn configuration(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 );
             }
         }
-        if changed
-            && !ctx.dry_run
-            && let Err(e) = ctx.core.settings().set_named(section, Value::Object(doc)).await
-        {
+        if ctx.dry_run {
+            ctx.plan(sort, vec![Value::Object(doc)]);
+        } else if changed && let Err(e) = ctx.core.settings().set_named(section, Value::Object(doc)).await {
             failed = true;
             ctx.tally.failed(&src.key, "mediaManagement", format!("settings: {section}"), e.to_string());
         }

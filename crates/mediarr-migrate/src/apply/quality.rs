@@ -12,9 +12,10 @@ use std::sync::Arc;
 use mediarr_core::{Error, Result};
 use mediarr_indexers::model::Protocol;
 use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::CustomFormat;
 use mediarr_releases::custom_formats::import::import_json;
 use mediarr_releases::language::Language;
-use mediarr_releases::profiles::{PreferredTerm, ProfileItem, QualityProfile};
+use mediarr_releases::profiles::{FormatScore, PreferredTerm, ProfileItem, QualityProfile};
 use mediarr_releases::service::{
     CustomFormatInput, DelayProfileInput, FormatScoreInput, QualityDefinitionInput, QualityProfileInput,
     ReleaseProfileInput, Releases,
@@ -56,9 +57,12 @@ pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let releases = releases(ctx)?;
-    let current = releases.definitions(media_type).await?;
     let mark = format!("qualityDefinition:{media_type}");
-    let first = ctx.marks.insert(mark);
+    let mut current = match ctx.planned(&mark) {
+        Some(definitions) => definitions,
+        None => releases.definitions(media_type).await?,
+    };
+    let first = ctx.marks.insert(mark.clone());
     let mut changes = Vec::new();
     for record in records {
         let Some(quality) = quality_id(record) else {
@@ -104,7 +108,17 @@ pub async fn definitions(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         ctx.tally.merged(&src.key, "qualityDefinition");
         changes.push(input);
     }
-    if !ctx.dry_run && !changes.is_empty() {
+    if ctx.dry_run {
+        for change in &changes {
+            if let Some(here) = current.iter_mut().find(|d| d.quality == change.quality) {
+                here.title.clone_from(&change.title);
+                here.min_size = change.min_size;
+                here.max_size = change.max_size;
+                here.preferred_size = change.preferred_size;
+            }
+        }
+        ctx.plan(mark, current);
+    } else if !changes.is_empty() {
         let count = changes.len();
         if let Err(e) = releases.update_definitions(media_type, changes).await {
             ctx.tally.failed(&src.key, "qualityDefinition", format!("{count} definitions"), e.to_string());
@@ -121,7 +135,11 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let releases = releases(ctx)?;
-    let mut existing = releases.custom_formats(media_type).await?;
+    let sort = format!("customFormat:{media_type}");
+    let mut existing = match ctx.planned(&sort) {
+        Some(formats) => formats,
+        None => releases.custom_formats(media_type).await?,
+    };
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -169,6 +187,14 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember(src, "customFormat", &id, stand_in).await?;
+            existing.retain(|f| f.id != stand_in);
+            existing.push(CustomFormat {
+                id: stand_in,
+                media_type: media_type.to_string(),
+                name: input.name,
+                include_custom_format_when_renaming: input.include_custom_format_when_renaming,
+                specifications: input.specifications,
+            });
             continue;
         }
         let outcome = match target {
@@ -188,6 +214,7 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Err(e) => ctx.tally.failed(&src.key, "customFormat", &name, e.to_string()),
         }
     }
+    ctx.plan(sort, existing);
     Ok(())
 }
 
@@ -232,7 +259,25 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     }
     let releases = releases(ctx)?;
     let kind = releases.kind_of(media_type)?;
-    let mut existing = releases.quality_profiles(media_type).await?;
+    let sort = format!("qualityProfile:{media_type}");
+    let mut existing: Vec<QualityProfile> = match ctx.planned(&sort) {
+        Some(profiles) => profiles,
+        None => releases.quality_profiles(media_type).await?,
+    };
+    // A stored profile is read with a score for every custom format, so also for those a dry
+    // run would have added.
+    if let Some(formats) = ctx.planned::<CustomFormat>(&format!("customFormat:{media_type}")) {
+        for profile in &mut existing {
+            profile.format_items = formats
+                .iter()
+                .map(|f| FormatScore {
+                    format: f.id,
+                    name: f.name.clone(),
+                    score: profile.format_items.iter().find(|s| s.format == f.id).map_or(0, |s| s.score),
+                })
+                .collect();
+        }
+    }
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
@@ -329,6 +374,13 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember(src, "qualityProfile", &id, stand_in).await?;
+            let format_items = input
+                .format_items
+                .iter()
+                .map(|f| FormatScore { format: f.format, name: String::new(), score: f.score })
+                .collect();
+            existing.retain(|p| p.id != stand_in);
+            existing.push(QualityProfile { id: stand_in, name: input.name, format_items, ..candidate });
             continue;
         }
         let outcome = match target {
@@ -348,6 +400,7 @@ pub async fn quality_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Err(e) => ctx.tally.failed(&src.key, "qualityProfile", &name, e.to_string()),
         }
     }
+    ctx.plan(sort, existing);
     Ok(())
 }
 
@@ -438,6 +491,10 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             minimum_custom_format_score: v::i32_of(record, "minimumCustomFormatScore").unwrap_or(0),
             tags: real(tags.clone()),
         };
+        let mut wanted = tags.clone();
+        wanted.sort_unstable();
+        let sort = format!("delayProfile:{media_type}");
+        let tag_list = format!("{wanted:?}");
         let target = ctx
             .mapped(src, "delayProfile", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
@@ -445,8 +502,6 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 if source_tags.is_empty() {
                     existing.iter().find(|p| p.is_default()).map(|p| p.id)
                 } else {
-                    let mut wanted = tags.clone();
-                    wanted.sort_unstable();
                     existing
                         .iter()
                         .find(|p| {
@@ -455,6 +510,7 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                             !p.is_default() && have == wanted
                         })
                         .map(|p| p.id)
+                        .or_else(|| ctx.planned_named(&sort, &tag_list))
                 }
             });
         if ctx.dry_run {
@@ -469,6 +525,7 @@ pub async fn delay_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember(src, "delayProfile", &id, stand_in).await?;
+            ctx.plan_name(&sort, &tag_list, stand_in);
             continue;
         }
         let outcome = match target {
@@ -558,6 +615,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ctx.tally.skipped(&src.key, "releaseProfile", &name, "it has no terms");
             continue;
         }
+        let sort = format!("releaseProfile:{media_type}");
         let target = ctx
             .mapped(src, "releaseProfile", &id)
             .filter(|t| existing.iter().any(|p| p.id == *t))
@@ -566,7 +624,8 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     .iter()
                     .find(|p| !p.name.is_empty() && p.name.eq_ignore_ascii_case(&name))
                     .map(|p| p.id)
-            });
+            })
+            .or_else(|| ctx.planned_named(&sort, &name));
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -579,6 +638,7 @@ pub async fn release_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember(src, "releaseProfile", &id, stand_in).await?;
+            ctx.plan_name(&sort, &name, stand_in);
             continue;
         }
         let outcome = match target {
