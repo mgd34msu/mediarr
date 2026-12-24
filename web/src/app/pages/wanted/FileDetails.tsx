@@ -123,6 +123,8 @@ export function FileDetails({
   const [languages, setLanguages] = useState<string[] | null>(null);
   const chosenLanguages = languages ?? one?.languages ?? [];
   const unknown = catalog.data?.languages.find((language) => language.id === 0)?.name;
+  // "Any" and "Original" have negative numbers: a profile or a custom format asks for them, no file is in them.
+  const fileLanguages = (catalog.data?.languages ?? []).filter((language) => language.id >= 0);
   const [group, setGroup] = useState<string | null>(null);
 
   // Several files of a series take one episode each, in the order of their names.
@@ -263,7 +265,7 @@ export function FileDetails({
                   <legend className="mb-1 text-sm font-medium">{t("Languages")}</legend>
                   {one ? null : <p className="mb-1 text-sm text-ink-muted">{t("With none ticked, each file keeps its own.")}</p>}
                   <div className="grid max-h-40 grid-cols-2 overflow-y-auto rounded-lg border border-line px-3">
-                    {found.languages.map((language) => (
+                    {fileLanguages.map((language) => (
                       <label key={language.id} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
                         <input
                           type="checkbox"
