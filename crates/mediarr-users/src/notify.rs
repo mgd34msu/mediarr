@@ -226,9 +226,10 @@ impl Users {
             NotificationType::RequestAutoRequested => (
                 format!("Requested from a watchlist: {title}"),
                 format!("{title} was requested for {by} from their watchlist."),
-                managers,
+                // Only they are told: who manages requests hears of the request itself.
                 vec![],
                 vec![requester],
+                vec![],
             ),
             NotificationType::RequestAutoApproved => (
                 format!("Request approved automatically: {title}"),
