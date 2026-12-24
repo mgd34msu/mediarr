@@ -248,7 +248,6 @@ pub fn catalogue() -> Vec<PermissionInfo> {
             "Series on the user's Plex watchlist are requested by themselves.",
             Some(AUTO_REQUEST),
         ),
-        info(VOTE, "VOTE", "Vote", "Vote on requests.", None),
         info(
             RECENT_VIEW,
             "RECENT_VIEW",
