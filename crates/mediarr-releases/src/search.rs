@@ -24,7 +24,7 @@ use crate::decision::lookups::ReleaseParsing;
 use crate::decision::{
     Candidate, CandidateIndexer, Decision, DecisionContext, DecisionSettings, DecisionSource, DecisionTarget,
     MinimumAvailability, MovieAvailability, Rejection, RejectionKind, SearchCriteria, SearchScope,
-    SeriesType, TargetItem, downloads, evaluate, prioritize,
+    SeriesType, TargetItem, downloads, evaluate, prioritize, settled_languages,
 };
 use crate::kind::ReleaseKind;
 use crate::language::Language;
@@ -246,21 +246,29 @@ async fn files_with_formats(
         return Ok(Vec::new());
     }
     let title = title.clone();
+    let original = original_language_of(&title);
     // A series can have thousands of files, and the patterns of every format run on each.
     tokio::task::spawn_blocking(move || {
         files
             .into_iter()
-            .map(|f| crate::decision::ExistingFile {
-                formats: formats.ids(&f, &title),
-                id: f.id,
-                item_ids: f.item_ids,
-                quality: serde_json::from_value::<crate::quality::StoredQuality>(f.quality)
-                    .map(|q| q.resolve(kind))
-                    .unwrap_or_else(|_| crate::quality::QualityModel::unknown(kind)),
-                languages: f.languages.iter().filter_map(|l| Language::by_name(l)).collect(),
-                release_group: f.release_group,
-                date_added: f.added_at,
-                path: Some(f.path),
+            .map(|mut f| {
+                // A file counts as being in the languages the release it came from counts as, or
+                // that release would look better than the file and be fetched again.
+                let named = f.languages.iter().filter_map(|l| Language::by_name(l)).collect();
+                let languages = settled_languages(named, original);
+                f.languages = languages.iter().map(|l| l.name().to_string()).collect();
+                crate::decision::ExistingFile {
+                    formats: formats.ids(&f, &title),
+                    id: f.id,
+                    item_ids: f.item_ids,
+                    quality: serde_json::from_value::<crate::quality::StoredQuality>(f.quality)
+                        .map(|q| q.resolve(kind))
+                        .unwrap_or_else(|_| crate::quality::QualityModel::unknown(kind)),
+                    languages,
+                    release_group: f.release_group,
+                    date_added: f.added_at,
+                    path: Some(f.path),
+                }
             })
             .collect()
     })

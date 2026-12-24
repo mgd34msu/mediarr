@@ -11,7 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 use super::upgradable::{Upgradable, UpgradeRejection};
 use super::{
     Candidate, DecisionContext, DecisionSource, ExistingFile, GrabRecord, Rejection, RejectionKind,
-    SearchScope, SeriesType, SpecPriority, TargetItem, terms,
+    SearchScope, SeriesType, SpecPriority, TargetItem, settled_languages, terms,
 };
 use crate::custom_formats::{FormatInput, indexer_flag_bits, matching};
 use crate::kind::ReleaseKind;
@@ -110,6 +110,7 @@ fn resolve(
     {
         languages = p.languages.clone();
     }
+    let languages = settled_languages(languages, ctx.target.original_language);
     let flags: Vec<IndexerFlag> = flag_names.iter().filter_map(|n| IndexerFlag::by_name(n)).collect();
     let bits = indexer_flag_bits(kind, &flags, None, None);
     let mut input = match &parsed {

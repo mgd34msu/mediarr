@@ -315,8 +315,24 @@ pub struct Candidate {
     pub format_score: i32,
 }
 
+/// The languages of a release or file of a title, with what its name leaves open filled in
+/// (upstream's `AggregateLanguages`): one that names none is taken to be in the title's original
+/// language, and `Original` stands for that language.
+pub(crate) fn settled_languages(mut languages: Vec<Language>, original: Option<Language>) -> Vec<Language> {
+    let original = original.unwrap_or(Language::UNKNOWN);
+    if languages.iter().all(|l| *l == Language::UNKNOWN) {
+        return vec![original];
+    }
+    if let Some(place) = languages.iter().position(|l| *l == Language::ORIGINAL) {
+        // Beside the original language itself it says that there is another one, not which.
+        languages[place] = if languages.contains(&original) { Language::UNKNOWN } else { original };
+    }
+    languages
+}
+
 impl Candidate {
-    /// A candidate with its custom formats matched and scored against the context.
+    /// A candidate with its languages settled, and its custom formats matched and scored against
+    /// the context.
     pub fn new(
         ctx: &DecisionContext,
         release: Release,
@@ -331,7 +347,7 @@ impl Candidate {
             indexer,
             protocol,
             parsed,
-            languages,
+            languages: settled_languages(languages, ctx.target.original_language),
             item_ids,
             container: None,
             scene_mapping: None,
