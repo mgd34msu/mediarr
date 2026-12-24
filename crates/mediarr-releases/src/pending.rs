@@ -393,6 +393,24 @@ impl PendingQueue {
             .collect())
     }
 
+    /// The release and every other one its version waits for in its place: of the same
+    /// episodes or albums, or of the film (upstream's `RemovePendingQueueItems`).
+    async fn waiting_for_the_same(&self, pending: &Pending) -> mediarr_core::Result<Vec<i64>> {
+        let items: BTreeSet<i64> = pending.item_ids.iter().copied().collect();
+        Ok(self
+            .store
+            .for_title(pending.title_id)
+            .await?
+            .into_iter()
+            .filter(|p| {
+                p.id == pending.id
+                    || (p.version_id == pending.version_id
+                        && p.item_ids.iter().copied().collect::<BTreeSet<_>>() == items)
+            })
+            .map(|p| p.id)
+            .collect())
+    }
+
     async fn find(&self, queue_id: i64) -> mediarr_core::Result<Option<Pending>> {
         if queue_id >= 0 {
             return Ok(None);
@@ -449,7 +467,8 @@ impl mediarr_downloads::service::PendingQueue for PendingQueue {
                 })
                 .await?;
         }
-        let ids = self.with_reserve(&pending).await?;
+        // A person who drops the release shown does not want the next one in its place.
+        let ids = self.waiting_for_the_same(&pending).await?;
         self.store.delete(ids).await?;
         Ok(true)
     }
