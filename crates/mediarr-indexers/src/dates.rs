@@ -60,6 +60,19 @@ fn utc(naive: NaiveDateTime) -> DateTime<Utc> {
     Utc.from_utc_datetime(&naive)
 }
 
+/// The year of a date written without one: the latest year that does not put it past `latest`,
+/// so that `12-31` read just after New Year belongs to the year that ended.
+fn nearest_year<T: Datelike + PartialOrd + Copy>(date: T, latest: T) -> T {
+    [1, 0, -1]
+        .into_iter()
+        .filter_map(|step| date.with_year(date.year() + step))
+        .find(|candidate| *candidate <= latest)
+        .unwrap_or(date)
+}
+
+/// How far ahead a site's clock can be: its time zone is not known.
+const AHEAD: Duration = Duration::days(1);
+
 /// "2 hours 1 day ago", "now".
 pub fn from_time_ago(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, InvalidDate> {
     static PART: LazyLock<Regex> =
@@ -189,16 +202,20 @@ pub fn from_unknown(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, Inv
         }
         return Ok(utc(day));
     }
+    let mut year_added = false;
     if let Ok(Some(caps)) = MISSING_YEAR.captures(&s)
         && let Some(date) = caps.get(1)
     {
         let date = date.as_str().to_string();
         s = s.replacen(&date, &format!("{}-{date}", now.year()), 1);
+        year_added = true;
     }
     if let Some(caps) = MISSING_YEAR2.captures(&s) {
         s = format!("{} {} {}", &caps[1], now.year(), &caps[2]);
+        year_added = true;
     }
-    from_fuzzy_time(&s, false, now).map_err(|e| failed(e.0))
+    let found = from_fuzzy_time(&s, false, now).map_err(|e| failed(e.0))?;
+    Ok(if year_added { nearest_year(found, now + AHEAD) } else { found })
 }
 
 /// Free text with a date and or a time in it, by [`DateTimeRoutines`]. `uk` reads `1/2/2010`
@@ -481,13 +498,14 @@ pub fn parse_dotnet_exact(input: &str, format: &str, now: DateTime<Utc>) -> Opti
         today
     };
     let naive = date.and_hms_nano_opt(hour, minute, second, nanos)?;
-    match offset {
+    let time = match offset {
         Some(seconds) => {
             let zone = FixedOffset::east_opt(seconds)?;
-            Some(zone.from_local_datetime(&naive).single()?.with_timezone(&Utc))
+            zone.from_local_datetime(&naive).single()?.with_timezone(&Utc)
         }
-        None => Some(utc(naive)),
-    }
+        None => utc(naive),
+    };
+    Some(if year.is_none() && month.is_some() { nearest_year(time, now + AHEAD) } else { time })
 }
 
 /// Prowlarr's port of the free-text date and time finder (`DateTimeRoutines`), US order by
@@ -597,11 +615,15 @@ pub mod routines {
             let Ok(Some(caps)) = re.captures(text) else { continue };
             let whole = caps.get(0)?;
             let month = month_number(caps.name("month")?.as_str()).unwrap_or(-1);
-            let year = match caps.name("year") {
-                Some(y) if !y.as_str().is_empty() => y.as_str().parse().ok()?,
-                _ => i64::from(today.year()),
+            let written = caps.name("year").map(|y| y.as_str()).filter(|y| !y.is_empty());
+            let year = match written {
+                Some(y) => y.parse().ok()?,
+                None => i64::from(today.year()),
             };
-            let date = convert(year, month, num(&caps, "day")?)?;
+            let mut date = convert(year, month, num(&caps, "day")?)?;
+            if written.is_none() {
+                date = nearest_year(date, today + AHEAD);
+            }
             return Some(Found {
                 index: whole.start(),
                 length: whole.as_str().len(),
