@@ -465,7 +465,13 @@ function AreaLibrary({ area }: { area: string }) {
   const featured = (recent.data?.records ?? []).find((title) => pickDataImage(dataImages(title), "fanart", "banner") !== undefined);
   const stats = useQuery({ ...statsQuery(mediaType), enabled: type !== undefined });
   const byTitle: Stats = stats.data && new Map(stats.data.map((stat) => [stat.titleId, stat]));
-  const [selected, setSelected] = useState<Set<string | number>>(() => new Set());
+  // Ticked titles are dropped when a search or a filter changes which titles are shown, so that
+  // nothing off the screen is edited or removed with those on it.
+  const shown = JSON.stringify([view.q, look.monitored, filter]);
+  const [ticked, setTicked] = useState(() => ({ shown, titles: new Set<string | number>() }));
+  if (ticked.shown !== shown) setTicked({ shown, titles: new Set() });
+  const selected = ticked.titles;
+  const setSelected = (titles: Set<string | number>) => setTicked({ shown, titles });
   const [editing, setEditing] = useState(false);
   const layoutArrows = useArrowKeys("horizontal");
   usePageTitle(known && !type ? t("Not found") : type?.plural);
