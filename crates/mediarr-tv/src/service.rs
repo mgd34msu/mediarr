@@ -1322,35 +1322,73 @@ impl SeriesService {
         Ok(out)
     }
 
-    /// Takes in folders already on disk as series of the library.
+    /// Takes in folders already on disk as series of the library. One that fails does not stop
+    /// the others; the error then says how many were added and why the rest were not.
     pub async fn import_existing(&self, folders: Vec<ImportExisting>) -> Result<Vec<TitleDetail>> {
-        let mut out = Vec::new();
-        for folder in folders {
-            let request = AddFromSource {
-                media_type: MEDIA_TYPE.into(),
-                source: folder.source.clone(),
-                id: folder.id.clone(),
-                root_folder_id: folder.root_folder_id,
-                profile_id: folder.profile_id,
-                monitored: folder.monitored,
-                version_data: json!({
-                    "seasonFolder": folder.season_folder,
-                    "monitorNewItems": folder.monitor_new_items.clone().unwrap_or_else(|| "all".into()),
-                }),
-                version_name: None,
-                folder: Some(folder.folder.clone()),
-                tags: folder.tags.clone(),
-                search: folder.search,
-                options: json!({
-                    "monitor": folder.monitor,
-                    "seriesType": folder.series_type,
-                    "searchForCutoffUnmetEpisodes": folder.search_for_cutoff_unmet_episodes,
-                    "addMethod": "import",
-                }),
-            };
-            out.push(self.add_series(request).await?);
+        self.core.events().allow_change()?;
+        let total = folders.len();
+        let mut added = Vec::new();
+        let mut failed = Vec::new();
+        for (folder, result) in self.import_each(folders).await {
+            match result {
+                Ok(detail) => added.push(detail),
+                Err(error) => failed.push((folder, error)),
+            }
         }
-        Ok(out)
+        match failed.pop() {
+            None => Ok(added),
+            Some((_, error)) if total == 1 => Err(error),
+            Some(last) => {
+                failed.push(last);
+                const NAMED: usize = 10;
+                let mut reasons: Vec<String> =
+                    failed.iter().take(NAMED).map(|(folder, error)| format!("{folder}: {error}")).collect();
+                if failed.len() > NAMED {
+                    reasons.push(format!("and {} more", failed.len() - NAMED));
+                }
+                Err(Error::Conflict(format!(
+                    "Added {} of {total} folders. Not added: {}",
+                    added.len(),
+                    reasons.join("; ")
+                )))
+            }
+        }
+    }
+
+    /// Takes in folders one after another, with what became of each, by its name.
+    pub async fn import_each(&self, folders: Vec<ImportExisting>) -> Vec<(String, Result<TitleDetail>)> {
+        let mut out = Vec::with_capacity(folders.len());
+        for folder in folders {
+            let name = folder.folder.clone();
+            out.push((name, self.import_folder(folder).await));
+        }
+        out
+    }
+
+    async fn import_folder(&self, folder: ImportExisting) -> Result<TitleDetail> {
+        let request = AddFromSource {
+            media_type: MEDIA_TYPE.into(),
+            source: folder.source.clone(),
+            id: folder.id.clone(),
+            root_folder_id: folder.root_folder_id,
+            profile_id: folder.profile_id,
+            monitored: folder.monitored,
+            version_data: json!({
+                "seasonFolder": folder.season_folder,
+                "monitorNewItems": folder.monitor_new_items.clone().unwrap_or_else(|| "all".into()),
+            }),
+            version_name: None,
+            folder: Some(folder.folder.clone()),
+            tags: folder.tags.clone(),
+            search: folder.search,
+            options: json!({
+                "monitor": folder.monitor,
+                "seriesType": folder.series_type,
+                "searchForCutoffUnmetEpisodes": folder.search_for_cutoff_unmet_episodes,
+                "addMethod": "import",
+            }),
+        };
+        self.add_series(request).await
     }
 }
 
