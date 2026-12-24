@@ -138,6 +138,21 @@ body {
   }
 }
 
+/*
+ * A language written right to left gets a page laid out that way, while much of its text is
+ * still English, and paths and names are written left to right in any language. Each piece of
+ * text takes its direction from its own words, so that a sentence keeps its full stop at its
+ * end and a path its first slash at its start. Where the lines begin stays the page's to
+ * say, so that they still line up with what is around them.
+ */
+:root[dir="rtl"] {
+  text-align: right;
+}
+
+:root[dir="rtl"] * {
+  unicode-bidi: plaintext;
+}
+
 /* One focus ring everywhere, only for keyboard use. */
 :focus-visible {
   outline: 2px solid var(--accent);
