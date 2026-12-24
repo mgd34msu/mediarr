@@ -80,6 +80,7 @@ impl Site {
                 ("6", 7020, "E-books"),
                 ("5", 3000, "Music"),
                 ("64", 3020, "Music Video"),
+                ("68", 3040, "Music Lossless"),
                 ("18", 8000, "Images"),
                 ("22", 5060, "TV Sports"),
                 ("58", 5060, "TV Sports Ro"),
