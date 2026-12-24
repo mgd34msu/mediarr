@@ -6,7 +6,7 @@
 //! new file in memory and putting it in place through the gate, so that safe mode keeps
 //! every file as it is.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -55,6 +55,9 @@ pub struct FileTags {
     pub duration: f64,
     /// Kilobits a second.
     pub bitrate: i32,
+    /// An MP3 file whose bitrate varies, `bitrate` being the average.
+    #[serde(default)]
+    pub variable_bitrate: bool,
     pub sample_rate: i32,
     pub bit_depth: i32,
     pub channels: i32,
@@ -188,14 +191,81 @@ fn year_of(date: &str) -> i32 {
     date.get(..4).and_then(|y| y.parse().ok()).filter(|y| (1000..=9999).contains(y)).unwrap_or(0)
 }
 
+/// The bitrates an MP3 frame can have, in kilobits a second.
+const MP3_BITRATES: [i32; 18] =
+    [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 192, 224, 256, 320];
+
+/// Whether the encoder of an MP3 file wrote into its first frame that the bitrate varies (`Xing`
+/// or `VBRI`) or that it does not (`Info`); nothing when it wrote neither.
+fn mp3_bitrate_varies<R: Read + Seek>(file: &mut R) -> std::io::Result<Option<bool>> {
+    // The frames begin after the ID3v2 tags.
+    let mut start = 0;
+    loop {
+        let mut head = [0u8; 10];
+        file.seek(SeekFrom::Start(start))?;
+        if file.read_exact(&mut head).is_err() || !head.starts_with(b"ID3") {
+            break;
+        }
+        let size = head[6..].iter().fold(0u64, |size, byte| size << 7 | u64::from(byte & 0x7f));
+        let footer = if head[5] & 0x10 != 0 { 10 } else { 0 };
+        start += 10 + size + footer;
+    }
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(64 * 1024).read_to_end(&mut bytes)?;
+    let marked = |at: usize, marker: &[u8]| bytes.get(at..at + 4) == Some(marker);
+    for (at, header) in bytes.windows(4).enumerate() {
+        // A frame of layer III with a valid version, bitrate and sample rate.
+        if header[0] != 0xff
+            || header[1] & 0xe6 != 0xe2
+            || header[1] & 0x18 == 0x08
+            || header[2] & 0xf0 == 0xf0
+            || header[2] & 0x0c == 0x0c
+        {
+            continue;
+        }
+        // The marker of LAME and others comes after the side information, whose length depends
+        // on the version and the number of channels, that of Fraunhofer's encoder in a fixed
+        // place.
+        let (mpeg1, mono) = (header[1] & 0x18 == 0x18, header[3] & 0xc0 == 0xc0);
+        let side = match (mpeg1, mono) {
+            (true, false) => 32,
+            (false, true) => 9,
+            _ => 17,
+        };
+        let after = at + 4 + side;
+        if marked(after, b"Xing") || marked(at + 36, b"VBRI") {
+            return Ok(Some(true));
+        }
+        if marked(after, b"Info") {
+            return Ok(Some(false));
+        }
+    }
+    Ok(None)
+}
+
 /// Reads the tags of an audio file in memory.
 pub fn read_bytes(bytes: Vec<u8>) -> std::result::Result<FileTags, String> {
-    let probe = Probe::new(Cursor::new(bytes))
+    let mut file = Cursor::new(bytes);
+    let probe = Probe::new(&mut file)
         .options(ParseOptions::new())
         .guess_file_type()
         .map_err(|e| format!("the file could not be read: {e}"))?;
     let tagged = probe.read().map_err(|e| format!("the file could not be read: {e}"))?;
-    Ok(tags_of(&tagged))
+    let mut out = tags_of(&tagged);
+    if tagged.file_type() == FileType::Mpeg {
+        match mp3_bitrate_varies(&mut file).map_err(|e| format!("the file could not be read: {e}"))? {
+            Some(true) => out.variable_bitrate = true,
+            // The average of a short file is a little off, since it counts the frame with the
+            // marker too.
+            Some(false) if out.bitrate > 0 => {
+                let nearest = MP3_BITRATES.into_iter().min_by_key(|rate| (rate - out.bitrate).abs());
+                out.bitrate = nearest.unwrap_or(out.bitrate);
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 fn tags_of(tagged: &TaggedFile) -> FileTags {

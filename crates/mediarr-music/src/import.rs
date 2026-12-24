@@ -294,7 +294,11 @@ impl GroupImport for MusicImport {
             .iter()
             .zip(&locals)
             .map(|(file, local)| {
-                let description = Some(local.tags.codec.as_str()).filter(|c| !c.is_empty());
+                let description = if local.tags.variable_bitrate {
+                    Some("MP3 VBR")
+                } else {
+                    Some(local.tags.codec.as_str()).filter(|c| !c.is_empty())
+                };
                 let quality = parse_audio_quality(
                     &file.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                     description,
