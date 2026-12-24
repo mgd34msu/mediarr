@@ -355,19 +355,40 @@ pub struct AlbumRefresh {
     pub removed: usize,
 }
 
+/// How asking for covers has been going.
+#[derive(Debug, Default)]
+struct CoverSource {
+    /// How many albums in a row nobody answered for.
+    unanswered: u32,
+    /// Until when no covers are asked for.
+    rest_until: Option<DateTime<Utc>>,
+}
+
+/// What became of the pictures of an album.
+enum Covers {
+    Found(Vec<Value>),
+    /// Nobody answered.
+    Unanswered,
+    /// Not asked for, because nobody answered for the albums before.
+    Skipped,
+}
+
+/// After so many albums in a row nobody answered for, it is not the albums. One alone says
+/// nothing: the archive has albums it cannot answer for.
+const UNANSWERED_COVERS: u32 = 5;
+
 /// What the library knows of artists besides the core.
 #[derive(Debug, Clone)]
 pub struct ArtistService {
     core: Core,
     profiles: MetadataProfiles,
-    /// Until when no covers are asked for, because the last time nobody answered.
-    covers_rest: Arc<Mutex<Option<DateTime<Utc>>>>,
+    cover_source: Arc<Mutex<CoverSource>>,
 }
 
 impl ArtistService {
     pub fn new(core: Core) -> Self {
         let profiles = MetadataProfiles::new(core.clone());
-        Self { core, profiles, covers_rest: Arc::default() }
+        Self { core, profiles, cover_source: Arc::default() }
     }
 
     pub fn core(&self) -> &Core {
@@ -656,7 +677,7 @@ impl ArtistService {
                     .set_items_monitored(version.id, &[album_id], request.monitored, true)
                     .await?;
             }
-            self.refresh_album(title_id, album_id, true).await?;
+            self.refresh_album(title_id, album_id, false).await?;
             if request.search && request.monitored {
                 self.core
                     .commands()
@@ -806,6 +827,9 @@ impl ArtistService {
     /// that are due with their releases and tracks (upstream's `RefreshArtistService`). A
     /// newly added artist then gets the monitoring and search it was added with.
     pub async fn refresh(&self, title_id: i64, trigger: Trigger, force_albums: bool) -> Result<Title> {
+        if trigger == Trigger::Manual {
+            self.end_covers_rest();
+        }
         self.refresh_until(title_id, trigger, force_albums, &|| false).await
     }
 
@@ -937,17 +961,40 @@ impl ArtistService {
         }
     }
 
-    /// The pictures of an album. After nobody answered, no more are asked for during ten
-    /// minutes: an artist can have hundreds of albums, and each would wait for the timeout.
-    async fn covers(&self, mbid: &str) -> Option<Vec<Value>> {
-        let rest = *self.covers_rest.lock().unwrap_or_else(PoisonError::into_inner);
-        if rest.is_some_and(|until| Utc::now() < until) {
-            return None;
+    /// The pictures of an album. After nobody answered for several in a row, no more are asked
+    /// for during ten minutes: an artist can have hundreds of albums, and each would wait for the
+    /// timeout.
+    async fn covers(&self, mbid: &str) -> Covers {
+        if self.covers_rest() {
+            return Covers::Skipped;
         }
         let found = self.pictures(Scope::Item, mbid).await;
-        let until = found.is_none().then(|| Utc::now() + Duration::minutes(10));
-        *self.covers_rest.lock().unwrap_or_else(PoisonError::into_inner) = until;
-        found
+        let mut source = self.cover_source.lock().unwrap_or_else(PoisonError::into_inner);
+        match found {
+            Some(images) => {
+                *source = CoverSource::default();
+                Covers::Found(images)
+            }
+            None => {
+                source.unanswered += 1;
+                if source.unanswered >= UNANSWERED_COVERS {
+                    let rest_until = Some(Utc::now() + Duration::minutes(10));
+                    *source = CoverSource { unanswered: 0, rest_until };
+                }
+                Covers::Unanswered
+            }
+        }
+    }
+
+    /// Whether no covers are asked for at the moment.
+    fn covers_rest(&self) -> bool {
+        let source = self.cover_source.lock().unwrap_or_else(PoisonError::into_inner);
+        source.rest_until.is_some_and(|until| Utc::now() < until)
+    }
+
+    /// Has covers asked for again at once: for a refresh a person starts.
+    pub(crate) fn end_covers_rest(&self) {
+        *self.cover_source.lock().unwrap_or_else(PoisonError::into_inner) = CoverSource::default();
     }
 
     /// Shows an artist nobody has a picture of with the cover of its newest album, a studio
@@ -1122,7 +1169,11 @@ impl ArtistService {
         let detail = self.detail(title_id).await?;
         let now = Utc::now();
         let mut covers = Vec::new();
-        for album in data::albums(&detail) {
+        let mut albums = data::albums(&detail);
+        // Those nobody had an answer for last time come last, the longest ago first: an album that
+        // never gets one must not stand in the way of the others.
+        albums.sort_by_key(|a| data::moment(&a.data, "lastImageTry"));
+        for album in albums {
             if stop() {
                 break;
             }
@@ -1130,9 +1181,8 @@ impl ArtistService {
             if !force && fresh && !should_refresh_album(album, now) {
                 if data::moment(&album.data, "lastImageSync").is_none()
                     && let Some(mbid) = &album.foreign_id
-                    && let Some(images) = self.covers(mbid).await
                 {
-                    covers.push((album.id, images));
+                    covers.push((album.id, self.covers(mbid).await));
                 }
                 continue;
             }
@@ -1141,13 +1191,14 @@ impl ArtistService {
             }
         }
         // The covers of albums that are not due and were never asked for, or without an answer.
+        covers.retain(|(_, found)| !matches!(found, Covers::Skipped));
         if !covers.is_empty() {
             let detail = self.detail(title_id).await?;
             let mut changes = Vec::new();
-            for (id, images) in covers {
+            for (id, found) in covers {
                 let Some(album) = detail.items.iter().find(|i| i.id == id) else { continue };
                 let mut new_data = album.data.clone();
-                put_covers(&mut new_data, Some(images));
+                put_covers(&mut new_data, found);
                 changes.push(ItemChange { id, data: Some(new_data), ..Default::default() });
             }
             library.update_items(title_id, &changes).await?;
@@ -1263,8 +1314,12 @@ impl ArtistService {
     /// `RefreshAlbumService` and `RefreshAlbumReleaseService`). Releases the metadata profile
     /// does not keep are left out, as are those listed without tracks when others have them.
     /// One release of the album stays the wanted one in each version: the one that was, else
-    /// the one with most files, then most tracks.
-    pub async fn refresh_album(&self, title_id: i64, album_id: i64, _force: bool) -> Result<()> {
+    /// the one with most files, then most tracks. `force` is for a person who asks for it: the
+    /// cover is asked for although nobody answered for others just before.
+    pub async fn refresh_album(&self, title_id: i64, album_id: i64, force: bool) -> Result<()> {
+        if force {
+            self.end_covers_rest();
+        }
         let before = retag::wanted_now(&self.core, title_id).await?;
         let refreshed = self.read_album(title_id, album_id).await;
         retag::sync(&self.core, title_id, before).await;
@@ -1585,7 +1640,11 @@ impl ArtistService {
             return true;
         }
         let Ok(detail) = self.core.library().get_title(title.id).await else { return true };
-        data::albums(&detail)
+        let albums = data::albums(&detail);
+        if !self.covers_rest() && albums.iter().any(|a| awaits_covers(a, now)) {
+            return true;
+        }
+        albums
             .iter()
             .filter_map(|a| data::release_date(a))
             .max()
@@ -2171,7 +2230,9 @@ impl ReleaseChanges {
 
 /// Keeps what is the library's own in an item's data when MusicBrainz's is written over it.
 fn keep_own(new: &mut Value, old: &Value) {
-    for key in ["anyReleaseOk", "addedManually", "lastInfoSync", "lastImageSync", "lastSearchTime"] {
+    for key in
+        ["anyReleaseOk", "addedManually", "lastInfoSync", "lastImageSync", "lastImageTry", "lastSearchTime"]
+    {
         if let Some(value) = old.get(key) {
             new[key] = value.clone();
         }
@@ -2202,20 +2263,31 @@ fn keep_images(new: &mut Value, old: &Value) {
 
 /// Puts the pictures found into an album's data, with when they were asked for. Without an
 /// answer the next refresh of the artist asks again.
-fn put_covers(album: &mut Value, covers: Option<Vec<Value>>) {
+fn put_covers(album: &mut Value, covers: Covers) {
+    let Some(album) = album.as_object_mut() else { return };
+    album.remove("lastImageSync");
     match covers {
-        Some(images) => {
+        Covers::Found(images) => {
             if !images.is_empty() {
-                album["images"] = json!(images);
+                album.insert("images".into(), json!(images));
             }
-            album["lastImageSync"] = json!(now_text());
+            album.insert("lastImageSync".into(), json!(now_text()));
+            album.remove("lastImageTry");
         }
-        None => {
-            if let Some(object) = album.as_object_mut() {
-                object.remove("lastImageSync");
-            }
+        Covers::Unanswered => {
+            album.insert("lastImageTry".into(), json!(now_text()));
         }
+        Covers::Skipped => {}
     }
+}
+
+/// Whether the pictures of an album are still to be asked for: nobody has been yet, because
+/// nobody answered for the albums before it, or it is two days ago that nobody answered.
+fn awaits_covers(album: &Item, now: DateTime<Utc>) -> bool {
+    album.foreign_id.is_some()
+        && data::moment(&album.data, "lastInfoSync").is_some()
+        && data::moment(&album.data, "lastImageSync").is_none()
+        && data::moment(&album.data, "lastImageTry").is_none_or(|tried| tried < now - Duration::days(2))
 }
 
 /// Upstream's `ShouldRefreshAlbum`.

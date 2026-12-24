@@ -153,6 +153,9 @@ impl CommandHandler for RefreshArtist {
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = artist_ids(&body);
         let new = body.get("isNewArtist").and_then(Value::as_bool).unwrap_or(false);
+        if ctx.trigger == Trigger::Manual {
+            self.artists.end_covers_rest();
+        }
         if wanted.is_empty() {
             let force = new || ctx.trigger == Trigger::Manual;
             return self.artists.refresh_due(force, ctx).await.map(Some).map_err(|e| e.to_string());
@@ -190,13 +193,16 @@ impl CommandHandler for RefreshAlbum {
 
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let mut tally = Tally::default();
+        if ctx.trigger == Trigger::Manual {
+            self.0.end_covers_rest();
+        }
         for id in ids(&body, "albumIds", "albumId") {
             if ctx.is_cancelled() {
                 break;
             }
             let refreshed = async {
                 let (detail, album) = self.0.album_detail(id).await?;
-                self.0.refresh_album(detail.title.id, album.id, true).await
+                self.0.refresh_album(detail.title.id, album.id, false).await
             };
             tally.count("refreshing an album", id, refreshed.await);
         }
