@@ -721,6 +721,7 @@ impl Users {
         let (source, foreign_id) = (ask.source.as_str(), ask.foreign_id.as_str());
         let mut ids = summary.ids.clone();
         ids.entry(source.to_string()).or_insert_with(|| foreign_id.to_string());
+        let one_at_a_time = self.inner.requesting.lock().await;
         if self.blocked(media_type, &ids).await? {
             return Err(Error::forbidden(format!("{} is on the blocklist", summary.title)));
         }
@@ -802,6 +803,7 @@ impl Users {
                 }
             })
             .await?;
+        drop(one_at_a_time);
         let view = self.request_view(id).await?;
         self.core().events().publish("mediaRequest", Action::Created, Some(id), &view);
         if view.auto_requested {
@@ -954,6 +956,8 @@ impl Users {
         who: &Identity,
     ) -> Result<MediaRequestView> {
         self.core().events().allow_change()?;
+        // Held to the end: the change is checked against the other requests, then written.
+        let _one_at_a_time = self.inner.requesting.lock().await;
         let row = self.request_row(id).await?;
         let manager = who.has(p::MANAGE_REQUESTS);
         if !manager && row.requested_by != who.id() {

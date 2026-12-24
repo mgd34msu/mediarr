@@ -64,6 +64,9 @@ pub(crate) struct Inner {
     pub failures: Mutex<HashMap<String, (u32, Instant)>>,
     /// Single sign-on sign-ins under way, and the provider's configuration.
     pub oidc: crate::oidc::OidcState,
+    /// Held while a request is checked against the others and the quota and then written, so
+    /// that two at the same moment are not both let through.
+    pub requesting: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +83,7 @@ impl Users {
                 pins: Mutex::new(HashMap::new()),
                 failures: Mutex::new(HashMap::new()),
                 oidc: crate::oidc::OidcState::default(),
+                requesting: tokio::sync::Mutex::new(()),
             }),
         }
     }
