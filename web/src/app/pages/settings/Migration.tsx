@@ -9,6 +9,7 @@ import {
   APP_LABEL,
   DEFAULT_PORT,
   draftProblem,
+  type LeftAlone,
   migrationLiveSourcesQuery,
   migrationRunQuery,
   migrationRunsQuery,
@@ -34,7 +35,7 @@ import { useAction } from "@/lib/useAction";
 import { Button, IconButton } from "@/ui/Button";
 import { ConfirmDialog } from "@/ui/Dialog";
 import { Badge, Banner, EmptyState, type Tone } from "@/ui/feedback";
-import { SelectField, TextField } from "@/ui/form";
+import { SelectField, Switch, TextField } from "@/ui/form";
 import { t } from "@/lib/i18n";
 
 const STATUS_TONE: Record<string, Tone> = {
@@ -546,7 +547,14 @@ function ProgressPanel({ progress }: { progress: MigrationProgress }) {
   );
 }
 
-function CountRow({ count }: { count: MigrationKindCount }) {
+type Count = MigrationKindCount &
+  LeftAlone & { updatedItems?: string[]; leftRemovedItems?: string[] };
+
+function CountRow({ count }: { count: Count }) {
+  const named = [
+    { label: t("Brought up to date"), items: count.updatedItems ?? [] },
+    { label: t("Left removed"), items: count.leftRemovedItems ?? [] },
+  ].filter(({ items }) => items.length > 0);
   const reasons = [
     ...count.skippedReasons.map((reason) => ({ ...reason, failed: false })),
     ...count.failedReasons.map((reason) => ({ ...reason, failed: true })),
@@ -555,12 +563,17 @@ function CountRow({ count }: { count: MigrationKindCount }) {
     <tr className="align-top">
       <td className="px-2 py-1.5">{count.source}</td>
       <td className="px-2 py-1.5">
-        {reasons.length === 0 ? (
+        {reasons.length + named.length === 0 ? (
           count.label
         ) : (
           <details>
             <summary className="cursor-pointer">{count.label}</summary>
             <ul className="mt-1 flex flex-col gap-1 text-ink-muted">
+              {named.map(({ label, items }) => (
+                <li key={label}>
+                  {label}: {items.join(", ")}
+                </li>
+              ))}
               {reasons.map((reason, index) => (
                 <li key={index}>
                   <span className={reason.failed ? "text-danger" : ""}>
@@ -576,6 +589,12 @@ function CountRow({ count }: { count: MigrationKindCount }) {
       <td className="px-2 py-1.5 text-end tabular-nums">{count.found}</td>
       <td className="px-2 py-1.5 text-end tabular-nums">{count.imported}</td>
       <td className="px-2 py-1.5 text-end tabular-nums">{count.merged}</td>
+      <td className="px-2 py-1.5 text-end tabular-nums">
+        {count.unchanged ?? 0}
+      </td>
+      <td className="px-2 py-1.5 text-end tabular-nums">
+        {count.leftRemoved ?? 0}
+      </td>
       <td className="px-2 py-1.5 text-end tabular-nums">{count.skipped}</td>
       <td
         className={`px-2 py-1.5 text-end tabular-nums ${count.failed > 0 ? "text-danger" : ""}`}
@@ -655,6 +674,12 @@ function ReportView({ detail }: { detail: MigrationRunDetail }) {
                 </th>
                 <th scope="col" className="px-2 py-1.5 text-end font-medium">
                   {report.dryRun ? t("Would merge") : t("Merged")}
+                </th>
+                <th scope="col" className="px-2 py-1.5 text-end font-medium">
+                  {t("Unchanged")}
+                </th>
+                <th scope="col" className="px-2 py-1.5 text-end font-medium">
+                  {t("Left removed")}
                 </th>
                 <th scope="col" className="px-2 py-1.5 text-end font-medium">
                   {t("Skipped")}
@@ -833,6 +858,7 @@ function Wizard({
     planId: string;
     afterId: number;
   } | null>(null);
+  const [overwrite, setOverwrite] = useState(false);
   // `undefined` follows the run started last; a number or null is what was opened by hand.
   const [picked, setPicked] = useState<number | null | undefined>(undefined);
   const [confirming, setConfirming] = useState(false);
@@ -915,6 +941,7 @@ function Wizard({
       const command = await apiPost<MigrationStarted>("/migration/run", {
         planId: plan.id,
         dryRun,
+        overwrite,
       });
       return { command, planId: plan.id, afterId: lastId, dryRun };
     },
@@ -1042,6 +1069,17 @@ function Wizard({
         {running && status.progress?.dryRun ? (
           <ProgressPanel progress={status.progress} />
         ) : null}
+        <Switch
+          label={t("Import everything again")}
+          help={t(
+            "For a later import. Off, it takes over what is new or was changed at the installs, and what you changed or removed in Mediarr stays as it is. On, it writes everything over that again and brings removed titles and settings back.",
+          )}
+          checked={overwrite}
+          onChange={(next) => {
+            setOverwrite(next);
+            setDryRunFrom(null);
+          }}
+        />
         <div>
           <Button
             variant="primary"
@@ -1058,7 +1096,7 @@ function Wizard({
       <Step number={4} title={t("Import")} done={false}>
         <p className="text-sm text-ink-muted">
           {t(
-            "Imports what the dry run reported. Files stay where they are and are adopted as they are: nothing is moved, renamed or downloaded again. Importing again later adds what is new and brings what was imported before up to date. Before it starts, this instance is put into safe mode, and stays so until you lift it.",
+            "Imports what the dry run reported. Files stay where they are and are adopted as they are: nothing is moved, renamed or downloaded again. Importing again later adds what is new and takes over what was changed at the installs; what you changed or removed in Mediarr stays as it is. Before it starts, this instance is put into safe mode, and stays so until you lift it.",
           )}
         </p>
         {running && status.progress && !status.progress.dryRun ? (

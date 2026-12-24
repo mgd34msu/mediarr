@@ -157,13 +157,23 @@ export function draftProblem(draft: SourceDraft): string {
   }
 }
 
+/** What a later import left as it is in Mediarr; an older run has none of it. */
+export interface LeftAlone {
+  unchanged?: number;
+  leftRemoved?: number;
+}
+
 /** How a run's counts read in one line. */
-export function runLine(run: MigrationRunSummary): string {
+export function runLine(run: MigrationRunSummary & LeftAlone): string {
   const parts = [
     t("{count} imported", { count: run.imported }),
     t("{count} merged", { count: run.merged }),
     t("{count} skipped", { count: run.skipped }),
   ];
+  if (run.unchanged)
+    parts.push(t("{count} unchanged", { count: run.unchanged }));
+  if (run.leftRemoved)
+    parts.push(t("{count} left removed", { count: run.leftRemoved }));
   if (run.failed > 0) parts.push(t("{count} failed", { count: run.failed }));
   return parts.join(", ");
 }
