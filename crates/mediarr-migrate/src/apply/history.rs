@@ -15,6 +15,7 @@ use mediarr_releases::ReleaseKind;
 use mediarr_releases::quality;
 use serde_json::{Value, json};
 
+use super::library::languages;
 use super::quality::quality_id;
 use crate::ctx::{Ctx, MapKey, upsert};
 use crate::model::SourceApp;
@@ -132,17 +133,6 @@ fn items_of(ctx: &Ctx, src: &SourceData, app: SourceApp, record: &Value) -> Vec<
     out
 }
 
-fn language_names(record: &Value) -> Vec<String> {
-    v::arr(record, "languages")
-        .iter()
-        .filter_map(|l| match l {
-            Value::Object(_) => v::s(l, "name"),
-            other => mediarr_releases::language::Language::find(i32::try_from(v::as_i64(other)?).ok()?)
-                .map(|l| l.name().to_string()),
-        })
-        .collect()
-}
-
 fn quality_name(kind: ReleaseKind, record: &Value) -> Option<String> {
     let id = quality_id(record)?;
     quality::find(kind, id).map(|q| q.name.to_string())
@@ -233,7 +223,7 @@ pub async fn history(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             source_title: Set(label.chars().take(2000).collect()),
             quality: Set(quality),
             quality_name: Set(quality_name(kind, record)),
-            languages: Set(json!(language_names(record))),
+            languages: Set(json!(languages(kind, record))),
             custom_formats: Set(json!(custom_formats)),
             custom_format_score: Set(v::i32_of(record, "customFormatScore").unwrap_or(0)),
             download_id: Set(v::s(record, "downloadId").filter(|d| !d.is_empty())),
@@ -330,7 +320,7 @@ pub async fn blocklist(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             item_ids: Set(json!(items_of(ctx, src, app, record))),
             source_title: Set(label),
             quality: Set(quality_name(kind, record)),
-            languages: Set(json!(language_names(record))),
+            languages: Set(json!(languages(kind, record))),
             size: Set(v::i(record, "size").filter(|s| *s > 0)),
             protocol: Set(protocol_of(record).to_string()),
             indexer: Set(v::s(record, "indexer").filter(|s| !s.is_empty())),

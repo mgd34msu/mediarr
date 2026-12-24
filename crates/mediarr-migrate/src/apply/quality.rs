@@ -15,7 +15,7 @@ use std::sync::Arc;
 use mediarr_core::{Error, Result};
 use mediarr_indexers::model::Protocol;
 use mediarr_releases::ReleaseKind;
-use mediarr_releases::custom_formats::import::import_json;
+use mediarr_releases::custom_formats::import::import_json_for;
 use mediarr_releases::custom_formats::{CustomFormat, validate};
 use mediarr_releases::decision::terms::check_term;
 use mediarr_releases::language::Language;
@@ -152,7 +152,7 @@ pub async fn custom_formats(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
-        let draft = match import_json(record) {
+        let draft = match import_json_for(record, kind) {
             Ok(mut drafts) if !drafts.is_empty() => drafts.remove(0),
             Ok(_) => {
                 ctx.tally.skipped(&src.key, "customFormat", &name, "it has no conditions");

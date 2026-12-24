@@ -19,6 +19,7 @@ use mediarr_indexers::service::{
 use mediarr_indexers::store::indexer;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::indexer_flags;
+use mediarr_releases::language::Language;
 use serde_json::{Map, Value};
 
 use super::basics::{real, tags_of};
@@ -91,15 +92,33 @@ fn categories_of(app: SourceApp) -> Option<&'static str> {
     }
 }
 
-/// Radarr and Sonarr number the flags an indexer is required to give, each its own way;
-/// Mediarr's indexer serves every media type and names them.
-fn flag_names(app: SourceApp, flags: &[Value]) -> Vec<Value> {
-    let kind = match app {
+fn release_kind(app: SourceApp) -> ReleaseKind {
+    match app {
         SourceApp::Radarr => ReleaseKind::Movie,
         SourceApp::Sonarr => ReleaseKind::Episode,
         _ => ReleaseKind::Music,
-    };
-    let known = indexer_flags(kind);
+    }
+}
+
+/// The languages a release marked as in several has, which the applications number, each its
+/// own way, and Mediarr's indexer names. A number that stands for no language is left out.
+fn language_names(app: SourceApp, languages: &[Value]) -> Vec<Value> {
+    languages
+        .iter()
+        .filter_map(|language| {
+            if let Value::String(name) = language {
+                return Some(Value::from(name.as_str()));
+            }
+            let id = i32::try_from(v::as_i64(language)?).ok()?;
+            Language::from_upstream_id(release_kind(app), id).map(|l| Value::from(l.name()))
+        })
+        .collect()
+}
+
+/// Radarr and Sonarr number the flags an indexer is required to give, each its own way;
+/// Mediarr's indexer serves every media type and names them.
+fn flag_names(app: SourceApp, flags: &[Value]) -> Vec<Value> {
+    let known = indexer_flags(release_kind(app));
     flags
         .iter()
         .map(|flag| {
@@ -145,6 +164,11 @@ fn translated(app: SourceApp, mut settings: Map<String, Value>) -> Map<String, V
             && let Value::Array(flags) = &value
         {
             value = Value::Array(flag_names(app, flags));
+        }
+        if name == "multiLanguages"
+            && let Value::Array(languages) = &value
+        {
+            value = Value::Array(language_names(app, languages));
         }
         out.insert(name, value);
     }

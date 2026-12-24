@@ -923,18 +923,18 @@ fn stored_audio(m: &Value) -> MediaInfo {
     }
 }
 
-/// The names of the languages of a file: `[{ id, name }]` from the API, `[1, 2]` from the
-/// database.
-fn languages(record: &Value) -> Vec<String> {
+/// The names of the languages of a record: `[{ id, name }]` from the API, `[1, 2]` from the
+/// database, where each application has numbers of its own.
+pub(super) fn languages(kind: ReleaseKind, record: &Value) -> Vec<String> {
+    let named = |id: i64| {
+        let language = Language::from_upstream_id(kind, i32::try_from(id).ok()?)?;
+        Some(language.name().to_string())
+    };
     v::arr(record, "languages")
         .iter()
         .filter_map(|l| match l {
-            Value::Object(_) => v::s(l, "name").or_else(|| {
-                v::i(l, "id")
-                    .and_then(|id| Language::find(i32::try_from(id).ok()?))
-                    .map(|l| l.name().to_string())
-            }),
-            other => Language::find(i32::try_from(v::as_i64(other)?).ok()?).map(|l| l.name().to_string()),
+            Value::Object(_) => v::s(l, "name").or_else(|| named(v::i(l, "id")?)),
+            other => named(v::as_i64(other)?),
         })
         .collect()
 }
@@ -1870,7 +1870,7 @@ async fn adopt_files(
             size,
             quality,
             quality_name,
-            languages: languages(file),
+            languages: languages(lib.kind, file),
             custom_formats: Vec::new(),
             custom_format_score: 0,
             media_info: info,
