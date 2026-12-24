@@ -41,6 +41,8 @@ enum Check {
     Pairs(Regex),
     /// The name the value is given under must say that it is a secret.
     SecretName,
+    /// What follows the word is not a word of an ordinary sentence about it.
+    NotProse,
 }
 
 struct Rule {
@@ -139,6 +141,12 @@ impl Rule {
                     return false;
                 }
             }
+            Check::NotProse => {
+                let secret = self.secrets.first().and_then(|index| found.get(*index));
+                if secret.is_some_and(|s| PROSE.iter().any(|word| s.as_str().eq_ignore_ascii_case(word))) {
+                    return false;
+                }
+            }
             Check::Pairs(each) => {
                 let Some(pairs) = found.name("pairs") else { return false };
                 let inner = pairs.as_str();
@@ -156,6 +164,10 @@ impl Rule {
         !spans.is_empty()
     }
 }
+
+/// Words that follow "Bearer" in sentences about tokens.
+const PROSE: [&str; 8] =
+    ["token", "tokens", "auth", "authentication", "authorization", "scheme", "challenge", "header"];
 
 fn compile(pattern: &str) -> Regex {
     // The patterns are fixed text in this file, and every one of them is run by the tests.
@@ -186,7 +198,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     vec![
         // Addresses: credentials in the query string.
         rule(
-            r#"(?i)(?P<behind>[?&])(?:apikey|token|passkey|auth|authkey|user|uid|api|[a-z_]*apikey|account|passwd)=(?P<secret>[^&="]+?)(?P<ahead>[ "&=]|\n?\z)"#,
+            r#"(?i)(?P<behind>[?&])(?:apikey|token|passkey|auth|authkey|user|uid|api|[a-z_]*apikey|account|passwd|key)=(?P<secret>[^&="]+?)(?P<ahead>[ "&=]|\n?\z)"#,
             b'=',
         ),
         rule(
@@ -225,12 +237,15 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r#"(?i)/(?:home|Users)/(?P<secret>[^/"]+?)(?:/|\n?\z)"#, b'/'),
         // NZBGet configuration.
         rule(
-            r#"(?i)"Name"\s*:\s*"[^"]*(?:username|password)"\s*,\s*"Value"\s*:\s*"(?P<secret>[^"]+?)""#,
+            r#"(?i)"Name"\s*:\s*"[^"]*(?:username|password)"\s*,\s*"Value"\s*:\s*"(?P<secret>(?:\\.|[^"\\])+?)""#,
             b'"',
         ),
-        // SABnzbd configuration.
-        rule(r#"(?i)"[^"]*(?:username|password|api_?key|nzb_key)"\s*:\s*"(?P<secret>[^"]+?)""#, b'"'),
-        rule(r#"(?i)"email_(?:account|to|from|pwd)"\s*:\s*"(?P<secret>[^"]+?)""#, b'"'),
+        // SABnzbd configuration. A quote with a backslash in front is part of the value.
+        rule(
+            r#"(?i)"[^"]*(?:username|password|api_?key|nzb_key)"\s*:\s*"(?P<secret>(?:\\.|[^"\\])+?)""#,
+            b'"',
+        ),
+        rule(r#"(?i)"email_(?:account|to|from|pwd)"\s*:\s*"(?P<secret>(?:\\.|[^"\\])+?)""#, b'"'),
         // uTorrent settings.
         rule(r#"(?i)\["[a-z._]*(?:username|password)",\d,"(?P<secret>[^"]+?)""#, b'"'),
         rule(r#"(?i)\["(?:boss_key|boss_key_salt|proxy\.proxy)",\d,"(?P<secret>[^"]+?)""#, b'"'),
@@ -254,10 +269,40 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             r"(?i)api/v[0-9]/notification/(?:sonarr|radarr|lidarr|prowlarr|mediarr)/(?P<secret>[\w-]+)",
             b'/',
         ),
-        // Discord webhooks.
-        rule(r"(?i)discord.com/api/webhooks/(?:(?P<secret>[\w-]+)/)?(?P<secret2>[\w-]+)", b'/'),
-        // Telegram bot addresses.
-        rule(r"(?i)api.telegram.org/bot(?P<id>[\d]+):(?P<secret>[\w-]+)/", b'/'),
+        // Discord webhooks, under the service's present name and its former one.
+        rule(r"(?i)discord(?:app)?\.com/api/webhooks/(?:(?P<secret>[\w-]+)/)?(?P<secret2>[\w-]+)", b'/'),
+        // Telegram bot addresses, with or without a method after the token.
+        rule(r"(?i)api\.telegram\.org/bot(?P<id>[\d]+):(?P<secret>[\w-]+)", b'/'),
+        // Slack webhooks.
+        rule(
+            r"(?i)hooks\.slack\.com/services/(?P<secret>[\w-]+)/(?P<secret2>[\w-]+)/(?P<secret3>[\w-]+)",
+            b'/',
+        ),
+        // Trackers that put the account's key into the path (Prowlarr's rules). BeyondHD's
+        // is the one its API is asked at.
+        rule(r"(?i)beyond-hd\.[a-z]+/api/torrents/(?P<secret>[a-z0-9]+)", b'/'),
+        rule(r"(?i)beyond-hd\.[a-z]+/torrent/download/[\w-]+\.[0-9]+\.(?P<secret>[a-z0-9]+)", b'/'),
+        rule(r"(?i)sharewood\.[a-z]{2,3}/api/(?P<secret>[a-z0-9]{16,})/", b'/'),
+        // Download addresses of UNIT3D, of the AvistaZ family and of AnimeBytes, and the
+        // same shapes on other sites.
+        rule(r"(?i)/torrent/download/[0-9]+\.(?P<secret>[a-z0-9]{16,})", b'/'),
+        rule(
+            r"(?i)(?:avistaz|exoticaz|cinemaz|privatehd)\.[a-z]{2,3}/rss/download/(?P<secret>[^&=/\s]+)/(?P<secret2>[^&=/\s]+?)\.torrent",
+            b'/',
+        ),
+        rule(r"(?i)/rss/download/[0-9]+/(?P<secret>[a-z0-9]{16,})\.torrent", b'/'),
+        rule(r"(?i)/torrent/[0-9]+/download/(?P<secret>[a-z0-9]{16,})", b'/'),
+        // NZBGet takes its name and password as the first part of the path. The slash in
+        // front is not the one before a host, which may be followed by a port.
+        rule(
+            r#"(?i)(?P<behind>\A|[^/:])/(?P<secret>[^/\s"'?:]+):(?P<secret2>[^/\s"'?]+)/(?:jsonrpc|jsonprpc|xmlrpc)"#,
+            b':',
+        ),
+        // Keys in a query under short names: `r` as Newznab feeds give it, `pass`, `pid`.
+        rule(r"(?i)(?P<behind>[?&])r=(?P<secret>[a-f0-9]{16,})", b'='),
+        rule(r#"(?i)(?P<behind>[?&]|: )(?:pass|pwd|pid)=(?P<secret>[^&="\s]+?)(?P<ahead>[ "&]|\n?\z)"#, b'='),
+        // A token sent as a bearer, wherever it is quoted.
+        Rule::new(r"\bBearer[ \t]+(?P<secret>[A-Za-z0-9._~+/=-]{3,})", None, Check::NotProse),
     ]
 });
 
@@ -311,6 +356,13 @@ static OWN_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             ),
             b'=',
         ),
+        // `password:value` with nothing in between. Only for names that end in the word, so
+        // that a place in a file such as `secrets.rs:12` is left alone.
+        by_name(
+            r#"(?i)\b(?P<name>[\w-]*(?:passwo?rd|passwd|api[-_]?key)):(?P<secret>[^\s:"'/\\,;&()\[\]{}<>][^\s"',;&)\]}<>]*)"#
+                .to_string(),
+            b':',
+        ),
         // `Name: value`, as a header is written: the value is the rest of the line, or what
         // is between quotes when it is quoted.
         by_name(format!(r#"(?i){name}:[ \t]+(?:"(?P<secret>[^"]+)"|(?P<secret2>[^\s"][^\r\n]*))"#), b':'),
@@ -354,6 +406,9 @@ pub fn cleanse(text: &str) -> String {
 /// form is removed whole.
 pub(super) fn cleanse_field(name: &str, value: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
+    // As parameters of an address `user` and `key` hold an account and a key. As fields of a
+    // record they say who did something and what something is called.
+    let asks_rules = !matches!(name, "user" | "key");
     if names_a_secret(name) && !matches!(value, Value::Bool(_) | Value::Null) {
         return Value::String(REMOVED.to_string());
     }
@@ -366,13 +421,18 @@ pub(super) fn cleanse_field(name: &str, value: serde_json::Value) -> serde_json:
             // The value on its own may hold something the rules replace on every pass. Only
             // what the name adds counts, so the comparison is with the value cleansed alone.
             let alone = cleanse(&text);
-            let by_name = cleanse(&format!("?{name}={text}")) != format!("?{name}={alone}")
-                || cleanse(&format!("\"{name}\":\"{text}\"")) != format!("\"{name}\":\"{alone}\"");
+            let by_name = asks_rules
+                && (cleanse(&format!("?{name}={text}")) != format!("?{name}={alone}")
+                    || cleanse(&format!("\"{name}\":\"{text}\"")) != format!("\"{name}\":\"{alone}\""));
             Value::String(if by_name { REMOVED.to_string() } else { text })
         }
         Value::Number(number) => {
             let probe = format!("?{name}={number}");
-            if cleanse(&probe) == probe { Value::Number(number) } else { Value::String(REMOVED.to_string()) }
+            if !asks_rules || cleanse(&probe) == probe {
+                Value::Number(number)
+            } else {
+                Value::String(REMOVED.to_string())
+            }
         }
         Value::Array(items) => {
             Value::Array(items.into_iter().map(|item| cleanse_field(name, item)).collect())

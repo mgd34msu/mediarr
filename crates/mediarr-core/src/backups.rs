@@ -65,6 +65,9 @@ pub const TABLES_SUFFIX: &str = ".jsonl";
 /// Appended to the database file's name for the copy kept of the database a restore replaced.
 pub const BEFORE_RESTORE_SUFFIX: &str = ".before-restore";
 
+/// How long a restore that replaces the data at once waits for running commands to end, and
+/// then for one that goes on for hours to stop.
+const COMMANDS_END_WITHIN: Duration = Duration::from_secs(30);
 /// Files being written carry this suffix until they are complete.
 const PARTIAL_SUFFIX: &str = ".partial";
 /// Folder in the data directory where a SQLite restore waits for the next start.
@@ -224,8 +227,8 @@ impl BackupSettings {
     }
 
     /// The time of the settings' hour (and day, for whole weeks between backups) nearest to
-    /// the run the schedule has, not before now: a backup is made then instead
-    /// (Bazarr's backup day and hour).
+    /// the run the schedule has, after now and no further away than one interval: a backup
+    /// is made then instead (Bazarr's backup day and hour).
     fn aligned_run(&self, next: DateTime<Utc>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         use chrono::{Datelike, Local, TimeZone};
         let interval = self.interval();
@@ -233,22 +236,16 @@ impl BackupSettings {
             return None;
         }
         let weekly = interval.is_multiple_of(7);
-        let period_days: i64 = if weekly { 7 } else { 1 };
-        let from = (next - chrono::TimeDelta::hours(12 * period_days)).max(now);
-        let first = from.with_timezone(&Local).date_naive();
-        for offset in 0..=(period_days as u64 + 1) {
-            let date = first.checked_add_days(chrono::Days::new(offset))?;
-            if weekly && date.weekday().num_days_from_monday() != u32::from(self.weekday.min(6)) {
-                continue;
-            }
-            let Some(local) = date.and_hms_opt(u32::from(self.hour.min(23)), 0, 0) else { continue };
-            let Some(at) = Local.from_local_datetime(&local).earliest() else { continue };
-            let at = at.with_timezone(&Utc);
-            if at >= from {
-                return Some(at);
-            }
-        }
-        None
+        let latest = now.checked_add_signed(chrono::TimeDelta::try_days(i64::from(interval))?)?;
+        let today = now.with_timezone(&Local).date_naive();
+        (0..=u64::from(interval) + 1)
+            .filter_map(|offset| today.checked_add_days(chrono::Days::new(offset)))
+            .filter(|date| !weekly || date.weekday().num_days_from_monday() == u32::from(self.weekday.min(6)))
+            .filter_map(|date| date.and_hms_opt(u32::from(self.hour.min(23)), 0, 0))
+            .filter_map(|local| Local.from_local_datetime(&local).earliest())
+            .map(|at| at.with_timezone(&Utc))
+            .filter(|at| *at > now && *at <= latest)
+            .min_by_key(|at| (*at - next).abs())
     }
 }
 
@@ -353,6 +350,9 @@ pub enum StartupRestore {
     /// The waiting file was not a SQLite database. It and the record were removed; the
     /// database was left as it is.
     Discarded { backup: String, reason: String },
+    /// The waiting database could not be brought to the database's place, for want of room
+    /// for example. Nothing was touched; the restore goes on waiting for the next start.
+    Deferred { backup: String, reason: String },
 }
 
 /// Produces the migrations this build knows, in order. Called whenever the list is needed,
@@ -364,6 +364,7 @@ struct Inner {
     fs: Fs,
     settings: SettingsStore,
     events: EventBus,
+    commands: CommandQueue,
     migrations: MigrationSource,
     /// Held while a backup is made and while a restore runs, so that neither overlaps another.
     exclusive: tokio::sync::Mutex<()>,
@@ -588,6 +589,7 @@ impl Backups {
         fs: Fs,
         settings: SettingsStore,
         events: EventBus,
+        commands: CommandQueue,
         migrations: impl Fn() -> MigrationSet + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -596,6 +598,7 @@ impl Backups {
                 fs,
                 settings,
                 events,
+                commands,
                 migrations: Arc::new(migrations),
                 exclusive: tokio::sync::Mutex::new(()),
                 in_progress: Mutex::new(HashSet::new()),
@@ -655,6 +658,60 @@ impl Backups {
                 remove_if_present(&self.inner.fs, &entry.path).await;
             }
         }
+    }
+
+    /// Removes the snapshots an earlier run left in the data directory. Only files named as
+    /// this module names them: the folder holds much else.
+    async fn remove_local_snapshots(&self) {
+        let dir = self.inner.fs.app_data();
+        let Ok(entries) = self.inner.fs.read_dir(dir).await else { return };
+        for entry in entries {
+            let name = entry.file_name.to_string_lossy();
+            if name.starts_with("mediarr_backup_")
+                && name.ends_with(&format!(".db{PARTIAL_SUFFIX}"))
+                && !entry.is_dir
+                && !self.in_progress(&entry.path)
+            {
+                remove_if_present(&self.inner.fs, &entry.path).await;
+            }
+        }
+    }
+
+    /// Refuses to start a backup of a SQLite database that would fill the disk: a full disk,
+    /// even for a moment, fails whatever else is being saved just then.
+    async fn room_for_backup(&self, dir: &Path) -> Result<()> {
+        let DbConfig::Sqlite { path } = self.inner.db.config() else { return Ok(()) };
+        // What cannot be measured is left to the writing, which says why it fails.
+        let (Ok(database), Ok(room)) =
+            (self.inner.fs.metadata(path).await, self.inner.fs.disk_space(dir).await)
+        else {
+            return Ok(());
+        };
+        let margin = self.inner.upload_margin.load(Ordering::Relaxed);
+        if room.free >= database.len().saturating_add(margin) {
+            return Ok(());
+        }
+        Err(Error::conflict(format!(
+            "there is no room for a backup: the database takes {} bytes, {} are free in {}, and {margin} are kept free",
+            database.len(),
+            room.free,
+            dir.display()
+        )))
+    }
+
+    /// Why scheduled backups cannot be made at all as things are set, if they cannot.
+    pub(crate) fn why_none_are_made(&self) -> Option<String> {
+        let settings: BackupSettings = self.inner.settings.get();
+        if settings.interval() == 0 || !self.inner.fs.safe_mode() {
+            return None;
+        }
+        let folder = self.folder();
+        (!self.inner.fs.is_app_data(&folder)).then(|| {
+            format!(
+                "No backups are made: the backup folder {} is outside the data directory, where nothing is written in safe mode",
+                folder.display()
+            )
+        })
     }
 
     /// A file name in `dir` that nothing uses: `stem.zip`, or `stem_2.zip` and so on.
@@ -792,9 +849,13 @@ impl Backups {
         // an attempt whose caller went away, and that file must not be mistaken for this one.
         let serial = self.inner.serial.fetch_add(1, Ordering::Relaxed);
         let snapshot = dir.join(format!("{name}.{}-{serial}.db{PARTIAL_SUFFIX}", std::process::id()));
-        let scratch = Scratch::new(self, vec![partial.clone(), snapshot.clone()]);
+        // Where the SQLite snapshot goes when the backup folder cannot take it.
+        let local = fs.app_data().join(format!("{name}.{}-{serial}.db{PARTIAL_SUFFIX}", std::process::id()));
+        self.remove_local_snapshots().await;
+        self.room_for_backup(&dir).await?;
+        let scratch = Scratch::new(self, vec![partial.clone(), snapshot.clone(), local.clone()]);
         let outcome = async {
-            self.write_archive(&partial, &snapshot, created_at, stop).await?;
+            self.write_archive(&partial, &snapshot, &local, created_at, stop).await?;
             fs.rename(&partial, &target).await?;
             self.info(kind, &name, &target).await
         }
@@ -810,6 +871,7 @@ impl Backups {
         &self,
         partial: &Path,
         snapshot: &Path,
+        local: &Path,
         created_at: DateTime<Utc>,
         stop: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<()> {
@@ -817,13 +879,29 @@ impl Backups {
         let db = &self.inner.db;
         let failed = written(partial);
         let file = fs.create_new(partial).await?;
+        keep_private(fs, partial).await;
         let mut zip = ZipWriter::new(BufWriter::with_capacity(COPY_BLOCK, file), created_at);
         if stop() {
             return Err(cancelled());
         }
         let contents = match db.backend() {
             Backend::Sqlite => {
-                db.sqlite_snapshot(snapshot, fs).await?;
+                let mut snapshot = snapshot;
+                if let Err(error) = db.sqlite_snapshot(snapshot, fs).await {
+                    // SQLite locks the file it writes, which some network shares do not allow.
+                    if stop() || snapshot.parent() == local.parent() {
+                        return Err(error.into());
+                    }
+                    // The room was looked at in the backup folder only.
+                    if let Err(no_room) = self.room_for_backup(fs.app_data()).await {
+                        return Err(Error::conflict(format!(
+                            "the database could not be copied into the backup folder ({error}), and copying it in the data directory first is not possible either: {no_room}"
+                        )));
+                    }
+                    tracing::warn!(%error, "the database could not be copied into the backup folder; copying it in the data directory first");
+                    snapshot = local;
+                    db.sqlite_snapshot(snapshot, fs).await?;
+                }
                 // Counted in the snapshot itself, so the manifest describes exactly the
                 // file that goes into the archive.
                 let contents = db.sqlite_file_contents(snapshot, false).await?;
@@ -1019,6 +1097,7 @@ impl Backups {
             // Left by a run that died: every process counts its files from zero again.
             remove_if_present(fs, &partial).await;
             let mut file = fs.create_new(&partial).await?;
+            keep_private(fs, &partial).await;
             let mut block = vec![0; COPY_BLOCK];
             let mut total = 0u64;
             let mut looked_at = 0u64;
@@ -1049,6 +1128,11 @@ impl Backups {
             let mut archive = self.read_archive(&partial).await?;
             let manifest = validate(&mut archive, &partial, true).await?;
             drop(archive);
+            // Said now rather than at the restore, the only thing the file could be for.
+            let engine = self.inner.db.backend().name();
+            if manifest.engine != engine {
+                return Err(other_engine(&manifest.engine, engine));
+            }
 
             // Naming and renaming under the lock that backups hold, so that no two files
             // are given the same name.
@@ -1134,12 +1218,21 @@ impl Backups {
 
         let engine = self.inner.db.backend().name();
         if manifest.engine != engine {
-            return Err(Error::invalid(format!(
-                "this backup was made on a {} database and this installation uses {engine}; a backup can only be restored on the engine it was made on",
-                manifest.engine
-            )));
+            return Err(other_engine(&manifest.engine, engine));
         }
         check_migrations(&manifest.migrations, &(self.inner.migrations)().names())?;
+        // The mark is part of the data and comes back with it: put in place here, it would
+        // keep the application from starting.
+        let marked = manifest.tables.get(mediarr_db::SAFE_MODE_TABLE).is_some_and(|rows| *rows > 0);
+        if marked && !self.inner.fs.safe_mode() {
+            return Err(Error::conflict(
+                "this backup was made while Mediarr held data imported from real installs in safe mode \
+                 (before the lift-safe-mode command was run). Restored while safe mode is off, Mediarr would \
+                 refuse to start. Nothing was changed. To restore it, restart Mediarr with safe mode on \
+                 (--safe-mode or MEDIARR_SAFE_MODE=true), restore it there and leave safe mode on for the \
+                 restart. To leave safe mode afterwards, stop Mediarr and run the lift-safe-mode command.",
+            ));
+        }
 
         let (pending, message) = match self.inner.db.backend() {
             Backend::Sqlite => {
@@ -1150,8 +1243,19 @@ impl Backups {
                 )
             }
             Backend::Postgres => {
-                // Nothing else is changed while the tables are replaced, and no waiting
-                // command starts. If nothing was replaced after all, changes go on as before.
+                // A command that ran on would write what it knows of the old data into the
+                // restored tables. While the running ones end no other starts, but changes
+                // are still accepted: what these commands do meanwhile counts if the restore
+                // is refused because one takes too long.
+                let pause = self.inner.commands.pause().await;
+                pause.until_idle(COMMANDS_END_WITHIN).await.map_err(|names| {
+                    Error::conflict(format!(
+                        "Tasks are running ({}), and nothing was changed. Restore the backup when they are done, or after cancelling them.",
+                        names.join(", ")
+                    ))
+                })?;
+                // Nothing else is changed while the tables are replaced. If nothing was
+                // replaced after all, changes go on as before.
                 let hold = self.inner.events.hold_changes("a backup is being restored")?;
                 self.load_postgres(&mut archive, &path, &manifest).await?;
                 // The backup brought the command queue of its own moment with it. None of
@@ -1212,19 +1316,29 @@ impl Backups {
         fs.create_dir_all(&dir).await?;
         self.remove_leftovers(&dir).await;
         // The archive says how much room the database takes; believing a number that the
-        // disk cannot hold only ends in a full disk.
-        let room = fs.disk_space(&dir).await?;
-        if size > room.free {
-            return Err(Error::conflict(format!(
-                "the database in this backup takes {size} bytes and only {} are free in {}",
-                room.free,
-                dir.display()
-            )));
+        // disk cannot hold only ends in a full disk. The next start puts a copy beside the
+        // database, which may be on another disk than the data directory.
+        let database = match self.inner.db.config() {
+            DbConfig::Sqlite { path } => {
+                path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
+            }
+            DbConfig::Postgres { .. } => None,
+        };
+        for place in std::iter::once(dir.clone()).chain(database) {
+            let room = fs.disk_space(&place).await?;
+            if size > room.free {
+                return Err(Error::conflict(format!(
+                    "the database in this backup takes {size} bytes and only {} are free in {}",
+                    room.free,
+                    place.display()
+                )));
+            }
         }
         let partial = dir.join(format!("{STAGED_DATABASE}{PARTIAL_SUFFIX}"));
         let scratch = Scratch::new(self, vec![partial.clone()]);
         let outcome = async {
             let mut file = fs.create_new(&partial).await?;
+            keep_private(fs, &partial).await;
             let mut entry = archive.read(index).await.map_err(&bad)?;
             let mut block = vec![0; COPY_BLOCK];
             loop {
@@ -1391,17 +1505,9 @@ impl Backups {
     ///
     /// With PostgreSQL there is nothing to do: a restore there is complete when it returns.
     pub async fn apply_pending_restore(fs: &Fs, database: &DbConfig) -> Result<StartupRestore> {
-        apply_restore(fs, database, true).await
+        apply_restore(fs, database).await
     }
 
-    /// [`Backups::apply_pending_restore`] as it goes when the waiting database is on another
-    /// filesystem than the live one: the file is never renamed into place but copied beside
-    /// it, put on disk, and then renamed. A start takes this way only when renaming fails;
-    /// it is offered on its own so that it can be checked from every state a start that died
-    /// on the way leaves behind, on any machine.
-    pub async fn apply_pending_restore_by_copy(fs: &Fs, database: &DbConfig) -> Result<StartupRestore> {
-        apply_restore(fs, database, false).await
-    }
     /// The command that makes a backup, to register with the command queue.
     pub fn command(&self) -> Arc<dyn CommandHandler> {
         Arc::new(BackupCommand { backups: self.clone() })
@@ -1423,12 +1529,14 @@ impl Backups {
         if scheduler.get(BACKUP_COMMAND).await?.interval_secs != wanted {
             scheduler.set_interval(BACKUP_COMMAND, wanted).await?;
         }
-        // The next backup at the hour (and on the day) the settings ask for.
+        // The next backup at the hour (and on the day) the settings ask for. One that is due
+        // is left to be made: moving it would skip it, and the end of its run brings the one
+        // after it to the hour.
         let now = mediarr_db::now();
         if let Some(next) = scheduler.get(BACKUP_COMMAND).await?.next_execution
+            && next > now
             && let Some(aligned) = settings.aligned_run(next, now)
             && (aligned - next).num_seconds().abs() > 60
-            && aligned - chrono::TimeDelta::seconds(wanted) <= now
         {
             scheduler.set_next_run(BACKUP_COMMAND, aligned).await?;
         }
@@ -1438,10 +1546,8 @@ impl Backups {
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// [`Backups::apply_pending_restore`]. `rename` is whether the waiting file is first tried to
-/// be renamed to its place beside the database; without it, it is brought there the way it is
-/// when the two are on different filesystems.
-async fn apply_restore(fs: &Fs, database: &DbConfig, rename: bool) -> Result<StartupRestore> {
+/// [`Backups::apply_pending_restore`].
+async fn apply_restore(fs: &Fs, database: &DbConfig) -> Result<StartupRestore> {
     let DbConfig::Sqlite { path: database } = database else {
         return Ok(StartupRestore::Nothing);
     };
@@ -1473,7 +1579,17 @@ async fn apply_restore(fs: &Fs, database: &DbConfig, rename: bool) -> Result<Sta
         }
         // First the one step that can fail for reasons of its own (the database may be
         // on another disk than the data directory); nothing has been touched yet.
-        bring_beside(fs, &staged, &incoming, rename).await?;
+        if let Err(error) = bring_beside(fs, &staged, &incoming).await {
+            // Unless an earlier start stopped half way, the database is where it belongs
+            // and the application can run on it.
+            if !present(fs, database).await? || !present(fs, &staged).await? {
+                return Err(error);
+            }
+            // What is left of the attempt takes room the database needs.
+            remove_if_present(fs, &beside(&incoming, PARTIAL_SUFFIX)).await;
+            remove_if_present(fs, &incoming).await;
+            return Ok(StartupRestore::Deferred { backup, reason: error.to_string() });
+        }
     }
     if !present(fs, &incoming).await? {
         fs.remove_file(&marker).await?;
@@ -1518,19 +1634,31 @@ async fn apply_restore(fs: &Fs, database: &DbConfig, rename: bool) -> Result<Sta
 /// an unfinished name, put on disk, and only then given the name `incoming`; the waiting file
 /// is removed last. Until then the waiting file is whole, and whatever stands under the
 /// unfinished name is written again from it.
-async fn bring_beside(fs: &Fs, staged: &Path, incoming: &Path, rename: bool) -> Result<()> {
-    if rename {
-        match fs.rename(staged, incoming).await {
-            Ok(()) => return Ok(()),
-            Err(e) if e.io_kind() == Some(std::io::ErrorKind::CrossesDevices) => {}
-            Err(e) => return Err(e.into()),
-        }
+async fn bring_beside(fs: &Fs, staged: &Path, incoming: &Path) -> Result<()> {
+    match fs.rename(staged, incoming).await {
+        Ok(()) => return Ok(()),
+        Err(e) if e.io_kind() == Some(std::io::ErrorKind::CrossesDevices) => {}
+        Err(e) => return Err(e.into()),
     }
     let partial = beside(incoming, PARTIAL_SUFFIX);
     // Left by a start that died while copying.
     remove_if_present(fs, &partial).await;
+    remove_if_present(fs, incoming).await;
+    // Asked before a byte is written: a disk that is filled to the last one cannot even be
+    // read by the database that lies on it.
+    let size = fs.metadata(staged).await?.len();
+    let folder = incoming.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let free = fs.disk_space(folder).await?.free;
+    if free < size {
+        return Err(Error::conflict(format!(
+            "there is no room beside the database: the restored one takes {size} bytes and only {free} \
+             are free in {}",
+            folder.display()
+        )));
+    }
     let mut from = fs.open(staged).await?;
     let mut to = fs.create_new(&partial).await?;
+    keep_private(fs, &partial).await;
     let mut block = vec![0; COPY_BLOCK];
     loop {
         let n = from.read(&mut block).await.map_err(io_error("read", staged))?;
@@ -1547,6 +1675,21 @@ async fn bring_beside(fs: &Fs, staged: &Path, incoming: &Path, rename: bool) -> 
     fs.rename(&partial, incoming).await?;
     fs.remove_file(staged).await?;
     Ok(())
+}
+
+fn other_engine(made_on: &str, running_on: &str) -> Error {
+    Error::invalid(format!(
+        "this backup was made on a {made_on} database and this installation uses {running_on}; a backup can only be restored on the engine it was made on"
+    ))
+}
+
+/// Leaves a file that holds the database, with every password in it, to the account the
+/// application runs as.
+async fn keep_private(fs: &Fs, file: &Path) {
+    // Some shares know no permission bits; the file is wanted all the same.
+    if let Err(error) = fs.set_mode(file, 0o600).await {
+        tracing::debug!(%error, path = %file.display(), "the permissions of the file could not be limited");
+    }
 }
 
 /// Refuses when `free` bytes are not enough for `needed` more and the `margin` kept free.
@@ -1886,8 +2029,11 @@ impl CommandHandler for BackupCommand {
     ) -> std::result::Result<Option<String>, String> {
         let kind = kind_in(&body)?;
         ctx.progress("Backing up the database").await;
-        let backup =
-            self.backups.create_unless(kind, &|| ctx.is_cancelled()).await.map_err(|e| e.to_string())?;
+        let backup = self.backups.create_unless(kind, &|| ctx.is_cancelled()).await.map_err(|error| {
+            // So that the health check that reports failed backups looks now.
+            self.backups.inner.events.publish("backup", Action::Sync, None, &serde_json::Value::Null);
+            error.to_string()
+        })?;
         // An old backup that cannot be removed is no reason to call the new one failed.
         let removed = match self.backups.trim().await {
             Ok(removed) => removed.len(),

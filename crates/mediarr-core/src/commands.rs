@@ -11,7 +11,7 @@
 //! its row still says so, and a row that has an end keeps it.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -296,8 +296,20 @@ pub trait CommandHandler: Send + Sync + 'static {
 
     /// Whether the command usually runs for a long time. While one that does is running, a
     /// waiting command that must run alone is passed over instead of holding the queue.
+    ///
+    /// One of which any number may run as well ([`Exclusivity::None`]) goes on beside all others:
+    /// it takes no worker from them once it runs, and before a backup is restored it is asked to
+    /// stop instead of being waited for. Such a command has to take up its work again later.
     fn long_running(&self) -> bool {
         false
+    }
+
+    /// The titles whose files the command changes or needs to stay as they are, when its body
+    /// names them. While something else is done to each of them, by a command or by anything
+    /// [`CommandQueue::ask_about_titles`] knows of, the command keeps its place in the queue and
+    /// those behind it may start: waiting there, it takes no worker.
+    fn titles(&self, _body: &serde_json::Value) -> Vec<i64> {
+        Vec::new()
     }
 
     /// Rejects a body the command cannot work with, before it is queued.
@@ -368,9 +380,8 @@ fn validate_command(name: &str, body: &serde_json::Value) -> Result<()> {
 /// A command that is running here.
 #[derive(Debug)]
 struct Running {
-    name: String,
-    exclusivity: Exclusivity,
-    long_running: bool,
+    occupied: Occupied,
+    titles: Vec<i64>,
     cancel: Arc<CancelState>,
 }
 
@@ -383,7 +394,12 @@ struct Ending {
     ended_at: DateTime<Utc>,
 }
 
+/// Says whether something other than a command works on the files of a title.
+type TitleBusy = Box<dyn Fn(i64) -> bool + Send + Sync>;
+
 struct Inner {
+    /// See [`CommandQueue::ask_about_titles`].
+    title_busy: std::sync::OnceLock<TitleBusy>,
     db: Db,
     events: EventBus,
     handlers: RwLock<HashMap<&'static str, Arc<dyn CommandHandler>>>,
@@ -403,6 +419,55 @@ struct Inner {
     doubt: AtomicBool,
     started: AtomicBool,
     stopping: AtomicBool,
+    /// How many [`Pause`]s there are; while there is one, no waiting command starts.
+    pauses: AtomicUsize,
+}
+
+/// Keeps waiting commands from starting for as long as it lives. Commands can still be queued,
+/// and those that run go on. See [`CommandQueue::pause`].
+#[derive(Debug)]
+pub struct Pause {
+    queue: CommandQueue,
+}
+
+impl Pause {
+    /// Waits until no command runs any more, for `limit` at most; an error is the labels of those
+    /// that still do. One that goes on beside all others (see [`CommandHandler::long_running`])
+    /// is asked to stop once the others have ended, and has `limit` for that.
+    pub async fn until_idle(&self, limit: Duration) -> std::result::Result<(), Vec<String>> {
+        let inner = &self.queue.inner;
+        let mut give_up = tokio::time::Instant::now() + limit;
+        let mut asked = false;
+        loop {
+            let names: Vec<String> = {
+                let running = inner.running.lock().unwrap_or_else(|e| e.into_inner());
+                if running.is_empty() {
+                    return Ok(());
+                }
+                let waited_for: Vec<&Running> =
+                    running.values().filter(|run| asked || !run.occupied.beside_others()).collect();
+                if waited_for.is_empty() {
+                    for run in running.values() {
+                        run.cancel.request(StopCause::Shutdown);
+                    }
+                    asked = true;
+                    give_up = tokio::time::Instant::now() + limit;
+                }
+                waited_for.into_iter().map(|run| run.occupied.name.clone()).collect()
+            };
+            if tokio::time::Instant::now() >= give_up {
+                return Err(names.iter().map(|name| self.queue.label(name)).collect());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        self.queue.inner.pauses.fetch_sub(1, Ordering::SeqCst);
+        self.queue.inner.wake.notify_one();
+    }
 }
 
 #[derive(Clone)]
@@ -436,6 +501,7 @@ impl CommandQueue {
     pub fn new(db: Db, events: EventBus, workers: usize) -> Self {
         Self {
             inner: Arc::new(Inner {
+                title_busy: std::sync::OnceLock::new(),
                 db,
                 events,
                 handlers: RwLock::new(HashMap::new()),
@@ -448,6 +514,7 @@ impl CommandQueue {
                 doubt: AtomicBool::new(false),
                 started: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
+                pauses: AtomicUsize::new(0),
             }),
         }
     }
@@ -475,8 +542,13 @@ impl CommandQueue {
         names
     }
 
+    /// What people are shown as the name of a command.
+    fn label(&self, name: &str) -> String {
+        self.handler(name).map(|h| h.label()).unwrap_or_else(|| split_words(name))
+    }
+
     fn view(&self, row: command::Model) -> Command {
-        let label = self.handler(&row.name).map(|h| h.label()).unwrap_or_else(|| split_words(&row.name));
+        let label = self.label(&row.name);
         let duration_ms = match (row.started_at, row.ended_at) {
             (Some(start), Some(end)) => Some(end.signed_duration_since(start).num_milliseconds().max(0)),
             _ => None,
@@ -800,6 +872,14 @@ impl CommandQueue {
         self.record_unrecorded().await;
     }
 
+    /// Lets no waiting command start until the answer is dropped. By the time it is given, no
+    /// start is half made: whatever was started before is running.
+    pub async fn pause(&self) -> Pause {
+        let _gate = self.inner.gate.lock().await;
+        self.inner.pauses.fetch_add(1, Ordering::SeqCst);
+        Pause { queue: self.clone() }
+    }
+
     /// Deletes finished commands that ended before `before`. Returns how many were removed.
     pub async fn trim_history(&self, before: DateTime<Utc>) -> Result<u64> {
         let result = command::Entity::delete_many()
@@ -816,10 +896,13 @@ impl CommandQueue {
 
     /// The most recently ended run of a command in its plain form (queued without parameters)
     /// that counts as a run: it completed, failed or was cancelled by a person. Runs cut short
-    /// by the application stopping do not count.
+    /// by the application stopping do not count, nor do runs whose end lies in the future:
+    /// the clock was ahead when they ran, and they would stay the most recent until it has
+    /// caught up.
     pub async fn last_ended(&self, name: &str) -> Result<Option<Command>> {
         let row = command::Entity::find()
             .filter(command::Column::Name.eq(name))
+            .filter(command::Column::EndedAt.lte(mediarr_db::now()))
             .filter(command::Column::BodyKey.eq("{}"))
             .filter(command::Column::Status.is_in([
                 Status::Completed.as_str(),
@@ -861,17 +944,29 @@ impl CommandQueue {
         }
     }
 
+    /// Sets who is asked whether files of a title are being worked on, besides the commands
+    /// that are running. Only the first call counts.
+    pub fn ask_about_titles(&self, busy: impl Fn(i64) -> bool + Send + Sync + 'static) {
+        let _ = self.inner.title_busy.set(Box::new(busy));
+    }
+
+    /// Whether every one of these titles is being worked on; no for none.
+    fn all_busy(&self, titles: &[i64]) -> bool {
+        let running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
+        let asked = self.inner.title_busy.get();
+        !titles.is_empty()
+            && titles.iter().all(|id| {
+                running.values().any(|r| r.titles.contains(id)) || asked.is_some_and(|busy| busy(*id))
+            })
+    }
+
     fn running_now(&self) -> Vec<Occupied> {
         self.inner
             .running
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .map(|r| Occupied {
-                name: r.name.clone(),
-                exclusivity: r.exclusivity,
-                long_running: r.long_running,
-            })
+            .map(|r| r.occupied.clone())
             .collect()
     }
 
@@ -881,7 +976,10 @@ impl CommandQueue {
     /// many commands at its head cannot start right now, one behind them that can is found.
     async fn start_runnable(&self) -> Result<bool> {
         let _gate = self.inner.gate.lock().await;
-        if self.inner.stopping.load(Ordering::SeqCst) || self.inner.events.standing() != Standing::Open {
+        if self.inner.stopping.load(Ordering::SeqCst)
+            || self.inner.pauses.load(Ordering::SeqCst) > 0
+            || self.inner.events.standing() != Standing::Open
+        {
             return Ok(false);
         }
         self.record_unrecorded().await;
@@ -929,6 +1027,9 @@ impl CommandQueue {
                     Decision::Skip => continue,
                     Decision::Run => {}
                 }
+                if self.all_busy(&handler.titles(&row.body)) {
+                    continue;
+                }
                 if self.claim(row, handler).await? {
                     return Ok(true);
                 }
@@ -951,9 +1052,12 @@ impl CommandQueue {
         self.inner.running.lock().unwrap_or_else(|e| e.into_inner()).insert(
             id,
             Running {
-                name: row.name.clone(),
-                exclusivity: handler.exclusivity(),
-                long_running: handler.long_running(),
+                occupied: Occupied {
+                    name: row.name.clone(),
+                    exclusivity: handler.exclusivity(),
+                    long_running: handler.long_running(),
+                },
+                titles: handler.titles(&row.body),
                 cancel: cancel.clone(),
             },
         );
@@ -1188,6 +1292,13 @@ struct Occupied {
     long_running: bool,
 }
 
+impl Occupied {
+    /// Whether it goes on for hours beside whatever else runs; see [`CommandHandler::long_running`].
+    fn beside_others(&self) -> bool {
+        self.long_running && self.exclusivity == Exclusivity::None
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
     /// Start it.
@@ -1202,18 +1313,32 @@ enum Decision {
 /// is the one Sonarr and Radarr use (`CommandQueue.TryGet`), with a group where they have
 /// "requires disk access":
 ///
-/// 1. With every worker busy, or a command that runs alone running, nothing starts.
+/// 1. With every worker busy, or a command that runs alone running, nothing starts. A command
+///    that goes on beside all others keeps no worker busy: the first fill of the metadata copies
+///    takes many hours, and with few workers nothing else would run in that time.
 /// 2. A command of a group is passed over while another of its group runs, and a command that
-///    allows one of its name at a time while one of its name runs. Commands behind it may start.
+///    allows one of its name at a time while one of its name runs. Commands of which any number
+///    may run, which can be queued by the hundred (a subtitle search for each title), are passed
+///    over while one of them runs and every worker but one is busy: that one stays free for the
+///    rest, the scheduled tasks among them. One of them always gets its turn, also while long
+///    commands of other kinds have the other workers. Commands behind a command passed over may
+///    start.
 /// 3. A command that runs alone is passed over while a long-running command runs: it could not
 ///    start for a long time, and the commands behind it need not wait for that.
 /// 4. Otherwise a command that runs alone keeps its place while anything runs: it waits, and
 ///    nothing behind it starts, so that it runs when its turn comes.
 fn judge(running: &[Occupied], workers: usize, name: &str, exclusivity: Exclusivity) -> Decision {
-    if running.len() >= workers || running.iter().any(|r| r.exclusivity == Exclusivity::Global) {
+    let busy = || running.iter().filter(|r| !r.beside_others());
+    if busy().count() >= workers || running.iter().any(|r| r.exclusivity == Exclusivity::Global) {
         return Decision::Hold;
     }
     match exclusivity {
+        Exclusivity::None
+            if busy().count() >= workers.saturating_sub(1)
+                && busy().any(|r| r.exclusivity == Exclusivity::None) =>
+        {
+            Decision::Skip
+        }
         Exclusivity::None => Decision::Run,
         Exclusivity::Type if running.iter().any(|r| r.name == name) => Decision::Skip,
         Exclusivity::Type => Decision::Run,

@@ -8,6 +8,9 @@
 //! request sends or that a row holds can make the scheduler stop or the application fail to
 //! start. A stored interval outside its limits is read as the nearest limit, and a last run
 //! that lies in the future (the clock was ahead) is read as now.
+//!
+//! When the next run is counted from and when the task last ran are kept apart, because the
+//! first can be moved: `last_execution` is the one, `last_start` with the duration the other.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,6 +54,8 @@ pub struct TaskDefinition {
     pub max_interval: Duration,
     /// Whether the task also runs once at every start of the application.
     pub run_at_start: bool,
+    /// Where the queued command stands among those that wait.
+    pub priority: Priority,
 }
 
 impl TaskDefinition {
@@ -63,7 +68,14 @@ impl TaskDefinition {
             min_interval: Duration::from_secs(60),
             max_interval: DEFAULT_LONGEST_INTERVAL.max(interval),
             run_at_start: false,
+            priority: Priority::Low,
         }
+    }
+
+    /// For a task others wait on, so that it is not the last in line.
+    pub fn priority(mut self, priority: Priority) -> Self {
+        self.priority = priority;
+        self
     }
 
     pub fn at_start(mut self) -> Self {
@@ -230,7 +242,13 @@ impl Scheduler {
         let interval_secs = self.interval_of(definition, row);
         let (min_interval_secs, max_interval_secs) = definition.limits();
         // The clock was ahead when this was written; now is the latest it can have been.
-        let last_execution = row.last_execution.map(|last| last.min(now));
+        let counted_from = row.last_execution.map(|last| last.min(now));
+        // The next run may have been moved ([`Scheduler::set_next_run`]), and a new task counts
+        // from when it was added; what is shown as the last run is when the task really ran.
+        let last_execution = row.last_start.and_then(|start| {
+            let took = TimeDelta::try_milliseconds(row.last_duration_ms.unwrap_or(0))?;
+            Some(start.checked_add_signed(took)?.min(now))
+        });
         Task {
             name: row.name.clone(),
             label: crate::commands::split_words(definition.command),
@@ -240,7 +258,7 @@ impl Scheduler {
             last_execution,
             last_start: row.last_start.map(|start| start.min(now)),
             last_duration_ms: row.last_duration_ms,
-            next_execution: next_run(last_execution, interval_secs, now),
+            next_execution: next_run(counted_from, interval_secs, now),
         }
     }
 
@@ -343,8 +361,8 @@ impl Scheduler {
         Ok(task)
     }
 
-    /// Moves a task's next run to `next`, as if it had last run one interval before; the
-    /// interval stays. `next` must be no further away than one interval.
+    /// Moves a task's next run to `next`: it is counted as if from a run one interval before.
+    /// The interval stays. `next` must be no further away than one interval.
     pub async fn set_next_run(&self, name: &str, next: DateTime<Utc>) -> Result<Task> {
         self.inner.events.allow_change()?;
         let definition = self.definition(name).ok_or_else(|| Error::not_found(format!("task {name}")))?;
@@ -433,13 +451,23 @@ impl Scheduler {
         mut row: scheduled_task::Model,
         now: DateTime<Utc>,
     ) -> Result<bool> {
-        self.reconcile_one(definition).await?;
-        if let Some(fresh) =
-            scheduled_task::Entity::find_by_id(row.name.clone()).one(self.inner.db.conn()).await?
-        {
-            row = fresh;
+        // The command history is read only when its answer can change something: a run that
+        // went unnoticed only ever puts the next one off. It is long, and there are many tasks.
+        let due = |row: &scheduled_task::Model| {
+            self.view(definition, row, now).next_execution.is_some_and(|next| next <= now)
+        };
+        if due(&row) || row.last_execution.is_some_and(|last| last > now) {
+            self.reconcile_one(definition).await?;
+            if let Some(fresh) =
+                scheduled_task::Entity::find_by_id(row.name.clone()).one(self.inner.db.conn()).await?
+            {
+                row = fresh;
+            }
         }
-        if row.last_execution.is_some_and(|last| last > now) {
+        // The row was read after `now` was taken, and a run that ended in between is not one
+        // that lies in the future.
+        let latest = now.max(mediarr_db::now());
+        if row.last_execution.is_some_and(|last| last > latest) {
             // Written while the clock was ahead. Left alone, the task would not be due until
             // the clock caught up, however long that takes.
             tracing::warn!(task = %row.name, last = ?row.last_execution, "the last run of a task lies in the future; it is counted as now");
@@ -456,7 +484,7 @@ impl Scheduler {
         // slow task is never queued twice.
         self.inner
             .commands
-            .push(&task.name, serde_json::json!({}), Priority::Low, Trigger::Scheduled)
+            .push(&task.name, serde_json::json!({}), definition.priority, Trigger::Scheduled)
             .await?;
         Ok(true)
     }
@@ -487,15 +515,23 @@ impl Scheduler {
         else {
             return Ok(());
         };
-        // Already recorded, or older than what is recorded. A recorded run that lies in the
-        // future is no record of anything: a run that really ended replaces it.
+        // What tells this run from others; one cancelled while it waited never started.
+        let started_at = command.started_at.unwrap_or(ended_at);
+        // Already recorded. The history is read again at every look, and recording the same
+        // run again would undo a next run that was moved since.
+        if row.last_start == Some(started_at) {
+            return Ok(());
+        }
+        // Older than what is recorded. A recorded run that lies in the future is no record of
+        // anything: a run that really ended replaces it.
         let now = mediarr_db::now();
         if row.last_execution.is_some_and(|last| last <= now && last >= ended_at) {
             return Ok(());
         }
         let mut active = row.into_active_model();
-        active.last_execution = Set(Some(ended_at));
-        active.last_start = Set(command.started_at);
+        // A run that ended by a clock that was ahead ended now at the latest.
+        active.last_execution = Set(Some(ended_at.min(now)));
+        active.last_start = Set(Some(started_at));
         active.last_duration_ms = Set(command.duration_ms);
         let row = active.update(self.inner.db.conn()).await?;
         self.inner.events.publish("task", Action::Updated, None, &self.view(&definition, &row, now));
@@ -517,7 +553,7 @@ impl Scheduler {
             if let Err(error) = self
                 .inner
                 .commands
-                .push(definition.command, serde_json::json!({}), Priority::Low, Trigger::System)
+                .push(definition.command, serde_json::json!({}), definition.priority, Trigger::System)
                 .await
             {
                 tracing::error!(%error, task = definition.command, "a task that runs at start could not be queued");

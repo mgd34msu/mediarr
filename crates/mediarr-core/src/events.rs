@@ -44,7 +44,8 @@ pub struct Event {
     // Written as null when there is none, never left out.
     #[schema(required = true)]
     pub id: Option<i64>,
-    /// The resource after the change, as the API returns it; null when deleted.
+    /// The resource after the change, as the API returns it; null when deleted. Settings are
+    /// announced without their values: always null for `settings/<section>`.
     pub body: serde_json::Value,
 }
 

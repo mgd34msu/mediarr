@@ -7,9 +7,12 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use mediarr_fs::Fs;
+use tokio::time::Instant;
 
-use crate::commands::{CommandContext, CommandHandler, Exclusivity};
+use crate::backups::{BACKUP_COMMAND, Backups};
+use crate::commands::{CommandContext, CommandHandler, CommandQueue, Exclusivity, Status};
 use crate::events::{Action, EventBus, Received};
+use crate::media::library::Library;
 use crate::root_folders::RootFolders;
 
 #[derive(
@@ -42,7 +45,8 @@ impl HealthIssue {
 pub trait HealthCheck: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 
-    /// Event resources after which the check runs again, for example `rootFolder`.
+    /// Event resources after which the check runs again, for example `rootFolder`. A name
+    /// stands for what lies below it too: `settings` for every section of them.
     fn triggers(&self) -> Vec<&'static str> {
         Vec::new()
     }
@@ -54,6 +58,16 @@ pub trait HealthCheck: Send + Sync + 'static {
 /// How long a check may take unless the service was built with another limit. A check that
 /// looks at a folder on a network share that has gone away can wait for it without end.
 pub const CHECK_TIME_LIMIT: Duration = Duration::from_secs(60);
+
+/// Checks run again once the changes they watch have stopped for this long. A refresh or an
+/// import changes titles for hours, and a check over them reads the whole library.
+const SETTLED: Duration = Duration::from_secs(5);
+
+/// Changes that never pause are looked into after this long all the same.
+const SETTLED_AT_MOST: Duration = Duration::from_secs(30);
+
+/// The least time between the end of one such run and the start of the next.
+const BETWEEN_ROUNDS: Duration = Duration::from_secs(10);
 
 struct Inner {
     events: EventBus,
@@ -95,8 +109,15 @@ impl Health {
         }
     }
 
+    /// Adds a check. Results are kept by name, so a second check under a name that is taken
+    /// would overwrite the first one's at random; it is left out.
     pub fn register(&self, check: Arc<dyn HealthCheck>) {
-        self.inner.checks.write().unwrap_or_else(|e| e.into_inner()).push(check);
+        let mut checks = self.inner.checks.write().unwrap_or_else(|e| e.into_inner());
+        if checks.iter().any(|registered| registered.name() == check.name()) {
+            tracing::debug!(check = check.name(), "a second health check of this name was left out");
+            return;
+        }
+        checks.push(check);
     }
 
     fn checks(&self) -> Vec<Arc<dyn HealthCheck>> {
@@ -159,11 +180,6 @@ impl Health {
         self.issues()
     }
 
-    /// Runs the checks that asked to be run again after a change to `resource`.
-    pub async fn run_triggered_by(&self, resource: &str) {
-        self.run_where(|check| check.triggers().contains(&resource)).await;
-    }
-
     /// Runs the checks `wanted` picks, each once, and announces the issues if they changed.
     /// The checks run side by side, each under the time limit, so the whole round takes no
     /// longer than the limit however many checks hang.
@@ -194,26 +210,44 @@ impl Health {
         let health = self.clone();
         let mut events = self.inner.events.subscribe();
         tokio::spawn(async move {
+            let mut burst = Burst::default();
+            // When the first and the latest change that no check has seen yet came.
+            let mut unseen: Option<(Instant, Instant)> = None;
+            let mut round: Option<tokio::task::JoinHandle<()>> = None;
+            let mut not_before = Instant::now();
             loop {
-                let mut burst = Burst::default();
-                if !burst.take(events.recv().await) {
-                    return;
+                let due =
+                    unseen.map(|(first, last)| (last + SETTLED).min(first + SETTLED_AT_MOST).max(not_before));
+                // Events are taken while checks run, so that none is missed however long
+                // they take.
+                tokio::select! {
+                    received = events.recv() => {
+                        let Some(concerns) = burst.take(received, &health.checks()) else { return };
+                        if concerns {
+                            let now = Instant::now();
+                            unseen = Some((unseen.map_or(now, |(first, _)| first), now));
+                        }
+                    }
+                    () = tokio::time::sleep_until(due.unwrap_or(not_before)),
+                        if due.is_some() && round.is_none() =>
+                    {
+                        let changes = std::mem::take(&mut burst);
+                        unseen = None;
+                        let health = health.clone();
+                        round = Some(tokio::spawn(async move {
+                            health.run_where(|check| changes.triggers(check)).await;
+                        }));
+                    }
+                    () = async {
+                        if let Some(running) = round.as_mut() {
+                            let _ = running.await;
+                        }
+                    }, if round.is_some() => {
+                        round = None;
+                        not_before = Instant::now() + BETWEEN_ROUNDS;
+                    }
                 }
                 if health.inner.stopping.load(Ordering::SeqCst) {
-                    return;
-                }
-                if !burst.concerns(&health.checks()) {
-                    continue;
-                }
-                // Changes often come in bursts; let them settle and check once. Everything
-                // that changed in the burst counts, not only what changed first.
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                let mut open = true;
-                while let Some(next) = events.try_recv() {
-                    open &= burst.take(next);
-                }
-                health.run_where(|check| burst.triggers(check)).await;
-                if !open {
                     return;
                 }
             }
@@ -234,28 +268,39 @@ struct Burst {
 }
 
 impl Burst {
-    /// Notes what was received; false once there will be no more events.
-    fn take(&mut self, received: Received) -> bool {
+    /// Notes what was received and says whether one of `checks` is concerned by it; `None`
+    /// once there will be no more events.
+    fn take(&mut self, received: Received, checks: &[Arc<dyn HealthCheck>]) -> Option<bool> {
         match received {
             // The health service's own announcements are not changes to check after.
-            Received::Event(event) if event.resource == "health" => {}
+            Received::Event(event) if event.resource == "health" => Some(false),
             Received::Event(event) => {
-                self.resources.insert(event.resource.clone());
+                let concerns =
+                    checks.iter().any(|check| check.triggers().iter().any(|w| covers(w, &event.resource)));
+                if concerns {
+                    self.resources.insert(event.resource.clone());
+                }
+                Some(concerns)
             }
-            Received::Skipped(_) => self.unknown = true,
-            Received::Closed => return false,
+            Received::Skipped(_) => {
+                self.unknown = true;
+                Some(true)
+            }
+            Received::Closed => None,
         }
-        true
     }
 
     fn triggers(&self, check: &Arc<dyn HealthCheck>) -> bool {
         let watched = check.triggers();
-        !watched.is_empty() && (self.unknown || watched.iter().any(|w| self.resources.contains(*w)))
+        !watched.is_empty()
+            && (self.unknown || watched.iter().any(|w| self.resources.iter().any(|r| covers(w, r))))
     }
+}
 
-    fn concerns(&self, checks: &[Arc<dyn HealthCheck>]) -> bool {
-        checks.iter().any(|check| self.triggers(check))
-    }
+/// Whether a change to `resource` is one to what `watched` names: that resource, or one below
+/// it, as `settings/proxy` is below `settings`.
+fn covers(watched: &str, resource: &str) -> bool {
+    resource.strip_prefix(watched).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// The command that runs every health check; scheduled and available by hand.
@@ -419,6 +464,131 @@ impl HealthCheck for MountCheck {
             Level::Error,
             format!("These root folders are on a filesystem mounted read-only: {}", found.join(", ")),
         )]
+    }
+}
+
+/// A recycle bin that is a folder of the library, contains one or lies in the folder of a
+/// title, such as that of a season. In a bin the clean-up deletes what is old, whatever it is.
+/// The settings refuse such a folder; this finds one that was stored before they did, that came
+/// with an import, or that a title moved to.
+#[derive(Debug)]
+pub struct RecycleBinPlaceCheck {
+    pub root_folders: RootFolders,
+    pub library: Library,
+}
+
+impl RecycleBinPlaceCheck {
+    async fn problem(&self) -> crate::error::Result<Option<String>> {
+        let Some(bin) = self.root_folders.recycle_bin() else { return Ok(None) };
+        if let Some(refusal) = self.root_folders.recycle_bin_refusal(&bin).await? {
+            return Ok(Some(format!("No file can be deleted, or replaced by a better one: {refusal}")));
+        }
+        let related = self.library.folders_related(&bin, |_, _| false).await?;
+        Ok(related.first().map(|other| {
+            format!(
+                "The recycle bin {} {} {}, the folder of {}. What is emptied or cleaned out of the bin is \
+                 deleted for good, and there it could be files of the library; choose another folder for it",
+                bin.display(),
+                other.relation,
+                other.path,
+                other.title
+            )
+        }))
+    }
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for RecycleBinPlaceCheck {
+    fn name(&self) -> &'static str {
+        "RecycleBinPlaceCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["rootFolder", "settings/mediaManagement"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        match self.problem().await {
+            Ok(None) => Vec::new(),
+            Ok(Some(problem)) => vec![HealthIssue::new(Level::Error, problem)],
+            Err(e) => {
+                vec![HealthIssue::new(Level::Warning, format!("The recycle bin could not be checked: {e}"))]
+            }
+        }
+    }
+}
+
+/// A restore that the start could not put in place. Registered only by such a start.
+#[derive(Debug)]
+pub struct RestoreWaitingCheck {
+    pub backups: Backups,
+    /// The backup, and why the start could not restore it.
+    pub backup: String,
+    pub reason: String,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for RestoreWaitingCheck {
+    fn name(&self) -> &'static str {
+        "RestoreWaitingCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["backup"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        // Cancelled, or replaced by another restore: nothing to report any more.
+        match self.backups.pending_restore().await {
+            Ok(Some(pending)) if pending.backup == self.backup => vec![HealthIssue::new(
+                Level::Error,
+                format!(
+                    "The backup {} has not been restored: {}. Mediarr runs on the database as it was. The \
+                     restore is tried again at every start; cancel it under System, Backups if it is no \
+                     longer wanted",
+                    self.backup, self.reason
+                ),
+            )],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Scheduled backups that are not being made: the last one failed, or none can be made.
+#[derive(Debug)]
+pub struct BackupCheck {
+    pub backups: Backups,
+    pub commands: CommandQueue,
+}
+
+#[async_trait::async_trait]
+impl HealthCheck for BackupCheck {
+    fn name(&self) -> &'static str {
+        "BackupCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["backup", "settings/backup"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let warning = |message: String| vec![HealthIssue::new(Level::Warning, message)];
+        if let Some(why) = self.backups.why_none_are_made() {
+            return warning(why);
+        }
+        let Ok(Some(last)) = self.commands.last_ended(BACKUP_COMMAND).await else { return Vec::new() };
+        if last.status != Status::Failed {
+            return Vec::new();
+        }
+        // A backup made by hand since then shows that backups work again.
+        let made_since =
+            self.backups.list().await.is_ok_and(|all| {
+                all.iter().any(|backup| last.ended_at.is_some_and(|ended| backup.time > ended))
+            });
+        if made_since {
+            return Vec::new();
+        }
+        warning(format!("The last scheduled backup failed: {}", last.message.unwrap_or_default()))
     }
 }
 

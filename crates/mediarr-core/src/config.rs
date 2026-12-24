@@ -209,6 +209,27 @@ pub struct DatabaseSection {
     pub sqlite_path: Option<PathBuf>,
 }
 
+impl DatabaseSection {
+    /// The database values the environment holds, under the names the command line knows.
+    fn from_environment() -> Self {
+        let text = |name: &str| std::env::var(name).ok();
+        DatabaseSection {
+            postgres_url: text("MEDIARR_POSTGRES_URL"),
+            postgres_schema: text("MEDIARR_POSTGRES_SCHEMA"),
+            sqlite_path: std::env::var_os("MEDIARR_SQLITE_PATH").map(PathBuf::from),
+        }
+    }
+
+    fn without_empty_values(self) -> Self {
+        let text = |value: Option<String>| value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        DatabaseSection {
+            postgres_url: text(self.postgres_url),
+            postgres_schema: text(self.postgres_schema),
+            sqlite_path: self.sqlite_path.filter(|p| !p.as_os_str().is_empty()),
+        }
+    }
+}
+
 impl std::fmt::Debug for DatabaseSection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DatabaseSection")
@@ -340,6 +361,17 @@ impl Config {
     /// Combines overrides, file and defaults. Relative paths in the file are taken from the
     /// directory the file is in; a relative SQLite path is inside the data directory.
     pub fn resolve(overrides: &Overrides, file: Option<(&FileConfig, &Path)>) -> Result<Self> {
+        Self::resolve_beside(overrides, &DatabaseSection::default(), file)
+    }
+
+    /// [`Config::resolve`], told which database values the environment holds: the overrides
+    /// carry them together with those of the command line, and the two are different places
+    /// when it comes to choosing a database.
+    fn resolve_beside(
+        overrides: &Overrides,
+        environment: &DatabaseSection,
+        file: Option<(&FileConfig, &Path)>,
+    ) -> Result<Self> {
         let empty = FileConfig::default();
         let (from_file, file_dir) = match file {
             Some((config, path)) => (config, path.parent().map(Path::to_path_buf)),
@@ -379,40 +411,7 @@ impl Config {
             overrides.auth_user_header.as_deref().or(from_file.auth.user_header.as_deref()),
         )?;
 
-        // The database: the most specific source that names one wins as a whole, so that a
-        // PostgreSQL URL in the environment is not combined with a SQLite path from the file.
-        let named = |url: &Option<String>,
-                     schema: &Option<String>,
-                     sqlite: &Option<PathBuf>|
-         -> Result<Option<DatabaseChoice>> {
-            let url = url.as_deref().map(str::trim).filter(|u| !u.is_empty());
-            match (url, sqlite) {
-                (Some(_), Some(_)) => Err(Error::invalid(
-                    "both a PostgreSQL URL and a SQLite path are set; choose one database",
-                )),
-                (Some(url), None) => {
-                    check_postgres_url(url)?;
-                    let schema =
-                        schema.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-                    Ok(Some(DatabaseChoice::Postgres { url: url.to_string(), schema }))
-                }
-                (None, Some(path)) => Ok(Some(DatabaseChoice::Sqlite { path: path.clone() })),
-                (None, None) if schema.is_some() => {
-                    Err(Error::invalid("a PostgreSQL schema is set without a PostgreSQL URL"))
-                }
-                (None, None) => Ok(None),
-            }
-        };
-        let database =
-            match named(&overrides.postgres_url, &overrides.postgres_schema, &overrides.sqlite_path)? {
-                Some(choice) => choice,
-                None => named(
-                    &from_file.database.postgres_url,
-                    &from_file.database.postgres_schema,
-                    &from_file.database.sqlite_path,
-                )?
-                .unwrap_or(DatabaseChoice::Sqlite { path: PathBuf::from(DATABASE_FILE) }),
-            };
+        let database = choose_database(overrides, environment, &from_file.database)?;
         let database = match database {
             DatabaseChoice::Sqlite { path } if path.is_relative() => {
                 DatabaseChoice::Sqlite { path: data_dir.join(path) }
@@ -456,8 +455,9 @@ impl Config {
                 return Err(Error::invalid(format!("the configuration file {shown} cannot be read: {e}")));
             }
         };
+        let environment = DatabaseSection::from_environment();
         let Some(text) = text else {
-            return Self::resolve(overrides, None);
+            return Self::resolve_beside(overrides, &environment, None);
         };
         let parsed = FileConfig::parse(&text, &shown)?;
         if !required && parsed.data_dir.is_some() {
@@ -465,8 +465,68 @@ impl Config {
                 "{shown} sets data-dir, but it was itself found in the data directory; name the file with --config to keep it elsewhere"
             )));
         }
-        Self::resolve(overrides, Some((&parsed, &path)))
+        Self::resolve_beside(overrides, &environment, Some((&parsed, &path)))
     }
+}
+
+/// The database to use. The most specific place that names one, a PostgreSQL URL or a SQLite
+/// path, decides it as a whole: the command line, then the environment, then the file. So a
+/// PostgreSQL URL in the environment gives way to a SQLite path on the command line, and is
+/// never combined with a SQLite path from the file. A value left empty is a value not set, as
+/// in a compose file that passes every variable it knows.
+fn choose_database(
+    overrides: &Overrides,
+    environment: &DatabaseSection,
+    file: &DatabaseSection,
+) -> Result<DatabaseChoice> {
+    let given = DatabaseSection {
+        postgres_url: overrides.postgres_url.clone(),
+        postgres_schema: overrides.postgres_schema.clone(),
+        sqlite_path: overrides.sqlite_path.clone(),
+    }
+    .without_empty_values();
+    let environment = environment.clone().without_empty_values();
+    let file = file.clone().without_empty_values();
+
+    // What the overrides hold besides the environment's own values came from the command line.
+    fn apart<T: Clone + PartialEq>(given: &Option<T>, environment: &Option<T>) -> [Option<T>; 2] {
+        match given {
+            Some(value) if environment.as_ref() == Some(value) => [None, given.clone()],
+            _ => [given.clone(), None],
+        }
+    }
+    let [url_line, url_environment] = apart(&given.postgres_url, &environment.postgres_url);
+    let [sqlite_line, sqlite_environment] = apart(&given.sqlite_path, &environment.sqlite_path);
+    let [schema_line, schema_environment] = apart(&given.postgres_schema, &environment.postgres_schema);
+
+    let places = [
+        (url_line, sqlite_line, false),
+        (url_environment, sqlite_environment, false),
+        (file.postgres_url, file.sqlite_path, true),
+    ];
+    // The schema says where in the PostgreSQL database, so one given outside the file also
+    // goes with a URL the file names. The file's goes with the file's URL only.
+    let schema = schema_line.or(schema_environment);
+    for (url, sqlite, from_file) in places {
+        match (url, sqlite) {
+            (Some(_), Some(_)) => {
+                return Err(Error::invalid(
+                    "both a PostgreSQL URL and a SQLite path are set; choose one database",
+                ));
+            }
+            (Some(url), None) => {
+                check_postgres_url(&url)?;
+                let schema = schema.or_else(|| file.postgres_schema.filter(|_| from_file));
+                return Ok(DatabaseChoice::Postgres { url, schema });
+            }
+            (None, Some(path)) => return Ok(DatabaseChoice::Sqlite { path }),
+            (None, None) => {}
+        }
+    }
+    if schema.is_some() || file.postgres_schema.is_some() {
+        return Err(Error::invalid("a PostgreSQL schema is set without a PostgreSQL URL"));
+    }
+    Ok(DatabaseChoice::Sqlite { path: PathBuf::from(DATABASE_FILE) })
 }
 
 fn check_postgres_url(raw: &str) -> Result<()> {

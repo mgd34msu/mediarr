@@ -58,6 +58,7 @@ impl Default for ProxySettings {
 
 impl Section for ProxySettings {
     const KEY: &'static str = "proxy";
+    const SECRETS: &'static [&'static str] = &["password"];
 
     fn validate(&self) -> Result<(), String> {
         if !self.enabled {

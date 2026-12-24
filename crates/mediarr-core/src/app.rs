@@ -1,10 +1,12 @@
 //! The assembled application core: one value that owns the database, the gates and every
 //! shared service, built the same way by the server and by tests.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use mediarr_db::sea_orm::EntityTrait;
 use mediarr_db::{Db, MigrationSet};
 use mediarr_fs::Fs;
 use mediarr_http::HttpClient;
@@ -12,6 +14,7 @@ use mediarr_http::HttpClient;
 use crate::backups::{BackupSettings, Backups, StartupRestore};
 use crate::commands::CommandQueue;
 use crate::config::Config;
+use crate::entity::root_folder;
 use crate::error::{Error, Result};
 use crate::events::EventBus;
 use crate::events::Received;
@@ -120,13 +123,42 @@ async fn hold_instance(fs: &Fs, database: &mediarr_db::DbConfig) -> Result<Insta
     Ok(Instance { data_dir, database })
 }
 
-fn marked_database(database: &mediarr_db::DbConfig) -> Error {
+/// `restored` is the restore that just put this database in place, when one did: the backup
+/// and where the database it replaced is kept.
+fn marked_database(
+    fs: &Fs,
+    database: &mediarr_db::DbConfig,
+    restored: Option<&(String, Option<PathBuf>)>,
+) -> Error {
+    let changed = match restored {
+        None => "Nothing was changed.".to_string(),
+        Some((backup, None)) => format!("It is the backup {backup}, which was just restored."),
+        Some((backup, Some(previous))) => format!(
+            "It is the backup {backup}, which was just restored; the database it replaced is kept as {}.",
+            previous.display()
+        ),
+    };
     Error::SafeModeRequired(format!(
         "the database {} holds data imported from real installs and carries the safe-mode mark, \
-             but safe mode is not on here; start with safe mode on. Nothing was changed. \
+             but safe mode is not on here; {}. {changed} \
              (Only the lift-safe-mode command, run by you on the stopped application, takes the mark away.)",
-        database.describe()
+        database.describe(),
+        start_in_safe_mode(fs, database)
     ))
+}
+
+/// What to do to open a marked database: safe mode opens it only inside the data directory, and
+/// whoever has to move it is told so before the next start says it.
+fn start_in_safe_mode(fs: &Fs, database: &mediarr_db::DbConfig) -> String {
+    match database {
+        mediarr_db::DbConfig::Sqlite { path } if !fs.database_fits_safe_mode(path).unwrap_or(true) => {
+            format!(
+                "move the database into the data directory {} and start with its new path and with safe mode on",
+                fs.app_data().display()
+            )
+        }
+        _ => "start with safe mode on".to_string(),
+    }
 }
 
 /// Refuses to go on when the data is marked for safe mode and the filesystem gate is not in
@@ -149,16 +181,34 @@ async fn require_safe_mode_where_marked(fs: &Fs, database: &mediarr_db::DbConfig
             if !none {
                 return Err(Error::SafeModeRequired(format!(
                     "the database {} lies in a data directory that carries the safe-mode mark ({}), \
-             but safe mode is not on here; start with safe mode on. Nothing was changed. \
+             but safe mode is not on here; start with {} as the data directory, where safe mode is \
+             on by itself. Nothing was changed. \
              (Only the lift-safe-mode command, run by you on the stopped application, takes the mark away.)",
                     file.display(),
-                    mark.display()
+                    mark.display(),
+                    folder.display()
                 )));
             }
         }
     }
     if mediarr_db::safe_mode_marked(database, fs).await? {
-        return Err(marked_database(database));
+        return Err(marked_database(fs, database, None));
+    }
+    Ok(())
+}
+
+/// Says that safe mode would not open the database, when it would not: a SQLite file outside
+/// the data directory, or one that is a link. `what_to_do` ends the sentence.
+fn check_database_fits_safe_mode(fs: &Fs, database: &mediarr_db::DbConfig, what_to_do: &str) -> Result<()> {
+    if let mediarr_db::DbConfig::Sqlite { path } = database
+        && !fs.database_fits_safe_mode(path)?
+    {
+        return Err(Error::conflict(format!(
+            "the database {} is not a file of its own inside the data directory {}, and safe mode \
+             changes nothing outside that directory; {what_to_do}",
+            path.display(),
+            fs.app_data().display()
+        )));
     }
     Ok(())
 }
@@ -216,6 +266,23 @@ impl Core {
     ) -> Result<Self> {
         let registry = MediaRegistry::new(modules)?;
         let database = config.database.to_db_config();
+        if fs.safe_mode() {
+            // The filesystem gate would refuse it, too, but without saying what can be done.
+            check_database_fits_safe_mode(
+                &fs,
+                &database,
+                if fs.data_dir_marked() {
+                    "move the database into the data directory and start with its new path. (The data \
+                     directory carries the safe-mode mark, which only the lift-safe-mode command, run by \
+                     you on the stopped application, takes away.)"
+                } else {
+                    "move the database into the data directory and start with its new path. (If it holds \
+                     no data imported from real installs, it can also stay where it is and be opened \
+                     without safe mode. One that does carries the safe-mode mark, which only the \
+                     lift-safe-mode command, run by you on the stopped application, takes away.)"
+                },
+            )?;
+        }
         // Before anything is read or changed: this process must be the only one working on
         // the data directory and on the database, and data that carries the safe-mode mark
         // is opened in safe mode or not at all.
@@ -223,11 +290,14 @@ impl Core {
         require_safe_mode_where_marked(&fs, &database).await?;
         // A restore asked for before the last stop takes effect now, before anything reads
         // the database it replaces.
-        let mut restored = false;
+        // The restore that was just put in place, and where the database before it is.
+        let mut restored = None;
+        // A restore that could not be put in place and still waits, with the reason.
+        let mut waiting = None;
         match Backups::apply_pending_restore(&fs, &database).await? {
             StartupRestore::Nothing => {}
             StartupRestore::Applied { backup, previous } => {
-                restored = true;
+                restored = Some((backup.clone(), previous.clone()));
                 tracing::warn!(
                     %backup,
                     kept = ?previous,
@@ -240,12 +310,16 @@ impl Core {
             StartupRestore::Discarded { backup, reason } => {
                 tracing::error!(%backup, %reason, "the restore that was waiting could not be used; nothing was changed");
             }
+            StartupRestore::Deferred { backup, reason } => {
+                tracing::error!(%backup, %reason, "the restore that is waiting could not be put in place; starting on the database as it was");
+                waiting = Some((backup, reason));
+            }
         }
         let db = Db::connect(&database, &fs).await?;
         // Asked again of the database that is now open: a restore may just have put a marked
         // one in its place.
         if db.safe_mode_marked().await? && !fs.safe_mode() {
-            let refusal = marked_database(&database);
+            let refusal = marked_database(&fs, &database, restored.as_ref());
             if let Err(e) = db.close().await {
                 tracing::warn!(error = %e, "the database did not close cleanly");
             }
@@ -257,7 +331,7 @@ impl Core {
         if fs.data_dir_marked() {
             db.mark_safe_mode().await?;
         }
-        if restored {
+        if restored.is_some() {
             // The backup brought the command queue of its own moment with it; none of that
             // is carried on.
             CommandQueue::end_unfinished_from_backup(&db).await?;
@@ -278,9 +352,11 @@ impl Core {
         crate::host::apply_host_settings(&settings.get());
         mediarr_http::set_general_proxy(settings.get::<crate::proxy::ProxySettings>().outbound());
         mediarr_http::set_network_options(settings.get::<crate::proxy::NetworkSettings>().options());
+        let commands = CommandQueue::new(db.clone(), events.clone(), config.workers);
         let backups = {
             let (registry, extensions) = (registry.clone(), extensions.clone());
-            Backups::new(db.clone(), fs.clone(), settings.clone(), events.clone(), move || {
+            let (db, fs, settings, events) = (db.clone(), fs.clone(), settings.clone(), events.clone());
+            Backups::new(db, fs, settings, events, commands.clone(), move || {
                 // The same set was built, and found sound, when the database was opened. Should
                 // it not build now, an empty set makes every backup unfit to restore, which
                 // is the safe answer.
@@ -303,7 +379,6 @@ impl Core {
             registry.clone(),
             library.clone(),
         );
-        let commands = CommandQueue::new(db.clone(), events.clone(), config.workers);
         let scheduler = Scheduler::new(db.clone(), events.clone(), commands.clone());
         let health = Health::new(events.clone());
         let housekeeping = Housekeeping::default();
@@ -329,8 +404,23 @@ impl Core {
             fs: fs.clone(),
             root_folders: root_folders.clone(),
         }));
+        health.register(Arc::new(crate::health::RecycleBinPlaceCheck {
+            root_folders: root_folders.clone(),
+            library: library.clone(),
+        }));
         health.register(Arc::new(crate::health::SqliteVersionCheck { db: db.clone() }));
+        if let Some((backup, reason)) = waiting {
+            health.register(Arc::new(crate::health::RestoreWaitingCheck {
+                backups: backups.clone(),
+                backup,
+                reason,
+            }));
+        }
         health.register(Arc::new(crate::health::PackageMessageCheck));
+        health.register(Arc::new(crate::health::BackupCheck {
+            backups: backups.clone(),
+            commands: commands.clone(),
+        }));
         housekeeping
             .register(Arc::new(CommandHistoryJob { commands: commands.clone(), settings: settings.clone() }));
         housekeeping.register(Arc::new(crate::tags::UnusedTagsJob(tags.clone())));
@@ -448,20 +538,21 @@ impl Core {
     /// Refused, with nothing marked, when the database is a SQLite file that safe mode would
     /// not open: the application could not start again.
     pub async fn mark_safe_mode(&self) -> Result<()> {
-        if let mediarr_db::DbConfig::Sqlite { path } = self.inner.config.database.to_db_config()
-            && !self.inner.fs.database_fits_safe_mode(&path)?
-        {
-            return Err(Error::conflict(format!(
-                "the database {} is not a file of its own inside the data directory {}, and safe mode \
-                 changes nothing outside that directory; stop Mediarr, move the database into the data \
-                 directory, start Mediarr with the new path and try again",
-                path.display(),
-                self.inner.fs.app_data().display()
-            )));
-        }
+        self.check_safe_mode_can_be_marked()?;
         self.inner.fs.mark_safe_mode().await?;
         self.inner.db.mark_safe_mode().await?;
         Ok(())
+    }
+
+    /// Whether [`Core::mark_safe_mode`] would refuse because of where the database is, and why.
+    /// Changes nothing: for a dry run, and for whoever wants to know before the work begins.
+    pub fn check_safe_mode_can_be_marked(&self) -> Result<()> {
+        check_database_fits_safe_mode(
+            &self.inner.fs,
+            &self.inner.config.database.to_db_config(),
+            "stop Mediarr, move the database into the data directory, start Mediarr with the new path \
+             and try again",
+        )
     }
 
     /// Starts the command queue, the scheduler and the health checks.
@@ -469,8 +560,9 @@ impl Core {
         self.inner.commands.start().await?;
         self.inner.scheduler.start(background.scheduler_tick).await?;
         self.inner.health.start();
-        self.inner.backups.sync_schedule(&self.inner.scheduler).await?;
+        // Before the schedule is first set, so that a backup that ends meanwhile is heard of.
         self.follow_backup_settings();
+        self.inner.backups.sync_schedule(&self.inner.scheduler).await?;
         self.follow_root_folders();
         self.follow_host_settings();
         crate::host::note_version(&self.inner.settings, &self.inner.events).await?;
@@ -682,8 +774,18 @@ impl Core {
 
     /// Applies the auto tagging rules to some titles; says how many changed.
     pub async fn apply_auto_tags(&self, title_ids: &[i64]) -> Result<usize> {
-        let roots: Vec<(i64, String)> =
-            self.inner.root_folders.list(None).await?.into_iter().map(|r| (r.id, r.path)).collect();
+        // Every scan and refresh of a title comes here, most of them without a rule to apply.
+        if self.inner.auto_tags.list().await?.is_empty() {
+            return Ok(0);
+        }
+        // The rules go by id and path alone; listing the root folders would look at each
+        // one on disk.
+        let roots: Vec<(i64, String)> = root_folder::Entity::find()
+            .all(self.inner.db.conn())
+            .await?
+            .into_iter()
+            .map(|r| (r.id, r.path))
+            .collect();
         self.inner.auto_tags.apply(&self.inner.library, &roots, title_ids).await
     }
 
