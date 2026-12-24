@@ -515,8 +515,13 @@ pub async fn settings(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     Ok(())
 }
 
+/// Yes, as Bazarr writes it: a boolean, its text, or a number in a database column.
 fn truthy(value: Option<&Value>) -> bool {
-    matches!(value.map(loose), Some(Value::Bool(true)))
+    match value.map(loose) {
+        Some(Value::Bool(b)) => b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0),
+        _ => false,
+    }
 }
 
 pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
