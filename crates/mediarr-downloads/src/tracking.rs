@@ -236,6 +236,14 @@ impl Tracker {
             list.retain(|t| !t.item.download_id.eq_ignore_ascii_case(download_id));
         }
     }
+
+    /// Sets the state others see of a download while it is still being dealt with.
+    fn set_state(&mut self, client_id: i64, download_id: &str, state: TrackedState) {
+        let list = self.clients.get_mut(&client_id).into_iter().flatten();
+        for tracked in list.filter(|t| t.item.download_id.eq_ignore_ascii_case(download_id)) {
+            tracked.state = state;
+        }
+    }
 }
 
 /// One entry of the Activity queue.
@@ -810,6 +818,13 @@ impl Downloads {
             self.remove_from_client(client, tracked, "it failed").await;
         }
         if !skip_redownload {
+            // The search asks the queue what is on its way already. The failed download must not
+            // count as that, or no replacement is found better than it.
+            self.inner.tracker.lock().await.set_state(
+                tracked.client_id,
+                &tracked.item.download_id,
+                TrackedState::FailedPending,
+            );
             self.redownload(grab, tracked).await;
         }
     }
