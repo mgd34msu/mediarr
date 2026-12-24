@@ -125,7 +125,11 @@ async fn hold_instance(fs: &Fs, database: &mediarr_db::DbConfig) -> Result<Insta
 
 /// `restored` is the restore that just put this database in place, when one did: the backup
 /// and where the database it replaced is kept.
-fn marked_database(database: &mediarr_db::DbConfig, restored: Option<&(String, Option<PathBuf>)>) -> Error {
+fn marked_database(
+    fs: &Fs,
+    database: &mediarr_db::DbConfig,
+    restored: Option<&(String, Option<PathBuf>)>,
+) -> Error {
     let changed = match restored {
         None => "Nothing was changed.".to_string(),
         Some((backup, None)) => format!("It is the backup {backup}, which was just restored."),
@@ -136,10 +140,25 @@ fn marked_database(database: &mediarr_db::DbConfig, restored: Option<&(String, O
     };
     Error::SafeModeRequired(format!(
         "the database {} holds data imported from real installs and carries the safe-mode mark, \
-             but safe mode is not on here; start with safe mode on. {changed} \
+             but safe mode is not on here; {}. {changed} \
              (Only the lift-safe-mode command, run by you on the stopped application, takes the mark away.)",
-        database.describe()
+        database.describe(),
+        start_in_safe_mode(fs, database)
     ))
+}
+
+/// What to do to open a marked database: safe mode opens it only inside the data directory, and
+/// whoever has to move it is told so before the next start says it.
+fn start_in_safe_mode(fs: &Fs, database: &mediarr_db::DbConfig) -> String {
+    match database {
+        mediarr_db::DbConfig::Sqlite { path } if !fs.database_fits_safe_mode(path).unwrap_or(true) => {
+            format!(
+                "move the database into the data directory {} and start with its new path and with safe mode on",
+                fs.app_data().display()
+            )
+        }
+        _ => "start with safe mode on".to_string(),
+    }
 }
 
 /// Refuses to go on when the data is marked for safe mode and the filesystem gate is not in
@@ -162,16 +181,18 @@ async fn require_safe_mode_where_marked(fs: &Fs, database: &mediarr_db::DbConfig
             if !none {
                 return Err(Error::SafeModeRequired(format!(
                     "the database {} lies in a data directory that carries the safe-mode mark ({}), \
-             but safe mode is not on here; start with safe mode on. Nothing was changed. \
+             but safe mode is not on here; start with {} as the data directory, where safe mode is \
+             on by itself. Nothing was changed. \
              (Only the lift-safe-mode command, run by you on the stopped application, takes the mark away.)",
                     file.display(),
-                    mark.display()
+                    mark.display(),
+                    folder.display()
                 )));
             }
         }
     }
     if mediarr_db::safe_mode_marked(database, fs).await? {
-        return Err(marked_database(database, None));
+        return Err(marked_database(fs, database, None));
     }
     Ok(())
 }
@@ -255,8 +276,10 @@ impl Core {
                      directory carries the safe-mode mark, which only the lift-safe-mode command, run by \
                      you on the stopped application, takes away.)"
                 } else {
-                    "move the database into the data directory and start with its new path, or start \
-                     without safe mode"
+                    "move the database into the data directory and start with its new path. (If it holds \
+                     no data imported from real installs, it can also stay where it is and be opened \
+                     without safe mode. One that does carries the safe-mode mark, which only the \
+                     lift-safe-mode command, run by you on the stopped application, takes away.)"
                 },
             )?;
         }
@@ -296,7 +319,7 @@ impl Core {
         // Asked again of the database that is now open: a restore may just have put a marked
         // one in its place.
         if db.safe_mode_marked().await? && !fs.safe_mode() {
-            let refusal = marked_database(&database, restored.as_ref());
+            let refusal = marked_database(&fs, &database, restored.as_ref());
             if let Err(e) = db.close().await {
                 tracing::warn!(error = %e, "the database did not close cleanly");
             }
