@@ -21,7 +21,7 @@ use mediarr_core::{Core, Error, Result};
 use mediarr_import::{Pipeline, Work};
 use mediarr_metadata::Gateway;
 use mediarr_metadata::fetch::Mode;
-use mediarr_metadata::model::{Episode, Freshness, Hit, Outcome, Series};
+use mediarr_metadata::model::{Episode, Hit, Outcome, Series};
 use mediarr_metadata::provider::{Query, Scope};
 use mediarr_releases::naming::build_folder_name;
 use mediarr_releases::service::Releases;
@@ -282,13 +282,9 @@ async fn series_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
 
 const NOT_A_SERIES: &str = "the metadata service answered with something that is not a series";
 
-fn missing_at(freshness: &Freshness, provider: &str) -> bool {
-    freshness.sources.iter().any(|r| r.provider == provider && r.outcome == Outcome::Missing)
-}
-
 /// The error of a refresh that would have brought another provider's numbers.
-fn kept_as_it_is(series: &str, reason: &str) -> Error {
-    Error::conflict(format!("{series} stays as it is, with the episodes it has: {reason}"))
+fn kept_as_it_is(reason: &str) -> Error {
+    Error::conflict(format!("the series stays as it is, with the episodes it has: {reason}"))
 }
 
 /// What the library knows of series besides the core.
@@ -332,26 +328,26 @@ impl SeriesService {
         gateway.and_then(|g| g.settings().sources.remove(MEDIA_TYPE)).map(|o| o.lookup).unwrap_or_default()
     }
 
-    fn provider_name(&self, id: &str) -> String {
+    pub(crate) fn provider_name(&self, id: &str) -> String {
         let status = self.gateway().ok().and_then(|gateway| gateway.provider(id).ok());
         status.map_or_else(|| id.to_string(), |status| status.name)
     }
 
-    /// Why TheTVDB is not asked for series at all, if it is not: it has no key, or the user
+    /// Why a provider is not asked for series at all, if it is not: it has no key, or the user
     /// took it off the sources.
-    fn tvdb_left_out(&self) -> Option<String> {
-        let status = self.gateway().ok()?.provider(data::TVDB).ok()?;
-        if !self.order().iter().any(|p| p == data::TVDB) {
+    fn left_out(&self, provider: &str) -> Option<String> {
+        let status = self.gateway().ok()?.provider(provider).ok()?;
+        if !self.order().iter().any(|p| p == provider) {
             Some(format!("{} is not among the sources of series", status.name))
         } else {
             (!status.configured).then(|| format!("{} needs a key, and none is set", status.name))
         }
     }
 
-    /// Why TheTVDB cannot answer until the user does something, if so.
-    pub(crate) fn tvdb_out_of_reach(&self) -> Option<String> {
-        self.tvdb_left_out().or_else(|| {
-            let status = self.gateway().ok()?.provider(data::TVDB).ok()?;
+    /// Why a provider cannot answer until the user does something, if so.
+    pub(crate) fn out_of_reach(&self, provider: &str) -> Option<String> {
+        self.left_out(provider).or_else(|| {
+            let status = self.gateway().ok()?.provider(provider).ok()?;
             status.key_rejected.then(|| format!("{} refused the key that is set", status.name))
         })
     }
@@ -373,7 +369,7 @@ impl SeriesService {
             let places: HashSet<(i32, i32)> = series.episodes.iter().map(|e| (e.season, e.number)).collect();
             data::episodes(detail).iter().all(|e| places.contains(&(e.season, e.number)))
         };
-        let present_answers = present != data::TVDB || self.tvdb_out_of_reach().is_none();
+        let present_answers = present != data::TVDB || self.out_of_reach(&present).is_none();
         if place(first) < place(&present) && present_answers && has_all() {
             return Ok(());
         }
@@ -382,7 +378,7 @@ impl SeriesService {
             self.provider_name(&present),
             self.provider_name(first)
         );
-        Err(kept_as_it_is(&detail.title.name, &reason))
+        Err(kept_as_it_is(&reason))
     }
 
     /// The title as it is stored now, without its episodes.
@@ -707,42 +703,35 @@ impl SeriesService {
             .ok_or_else(|| Error::invalid("the series has no id to refresh it by"))?;
         let numbered_by = data::numbered_by(title);
         if numbered_by.as_deref() == Some(data::TVDB)
-            && let Some(reason) = self.tvdb_left_out()
+            && let Some(reason) = self.left_out(data::TVDB)
         {
-            return Err(kept_as_it_is(&title.name, &reason));
+            return Err(kept_as_it_is(&reason));
         }
         let fetched = self.gateway()?.title(MEDIA_TYPE, source, &id, Mode::Refresh).await.map_err(meta_error);
-        let fetched = match (fetched, &numbered_by) {
-            // The provider that numbers the series does not know it; another one that does
-            // cannot take its place.
-            (Ok((_, freshness)), Some(provider)) if missing_at(&freshness, provider) => {
-                Err(Error::not_found(format!("{} at {}", title.name, self.provider_name(provider))))
-            }
-            (other, _) => other,
-        };
         let (series, freshness) = match fetched {
             Ok((mediarr_metadata::gateway::Title::Series(series), freshness)) => (*series, freshness),
             Ok(_) => return Err(Error::Internal(NOT_A_SERIES.into())),
             Err(Error::NotFound(what)) => {
-                // Upstream marks a series the provider no longer knows as deleted.
-                let _writing = TITLE_DATA.lock().await;
-                let data = self.stored(title_id).await?.data;
-                if data::text(&data, "status").as_deref() != Some("deleted") {
-                    let mut kept = data;
-                    kept["status"] = json!("deleted");
-                    self.core
-                        .library()
-                        .update_title(title_id, TitleChange { data: Some(kept), ..Default::default() })
-                        .await?;
+                // Only the provider that numbers the series can say that it is gone. That
+                // another one does not know it means nothing.
+                if let Some(reason) = numbered_by.as_deref().and_then(|provider| self.out_of_reach(provider))
+                {
+                    return Err(kept_as_it_is(&reason));
                 }
+                self.mark_deleted(title_id).await?;
                 return Err(Error::NotFound(what));
             }
             Err(other) => return Err(other),
         };
         if let Err(error) = self.check_numbering(&detail, &series) {
-            let failed = freshness.sources.iter().find(|r| Some(&r.provider) == numbered_by.as_ref());
-            return Err(match failed.and_then(|report| report.detail.as_deref()) {
-                Some(reason) => kept_as_it_is(&title.name, reason),
+            let Some(provider) = numbered_by.as_deref() else { return Err(error) };
+            let report = freshness.sources.iter().find(|r| r.provider == provider);
+            if report.is_some_and(|r| r.outcome == Outcome::Missing) {
+                self.mark_deleted(title_id).await?;
+                return Err(Error::not_found(format!("{} at {}", title.name, self.provider_name(provider))));
+            }
+            return Err(match report.and_then(|report| report.detail.as_deref()) {
+                Some(reason) => kept_as_it_is(reason),
                 None => error,
             });
         }
@@ -815,6 +804,18 @@ impl SeriesService {
             tracing::warn!(%error, "the new episodes of a series could not be searched for");
         }
         Ok(self.core.library().get_title(title_id).await?.title)
+    }
+
+    /// Marks a series its provider no longer has as deleted, as upstream does.
+    async fn mark_deleted(&self, title_id: i64) -> Result<()> {
+        let _writing = TITLE_DATA.lock().await;
+        let mut data = self.stored(title_id).await?.data;
+        if data::text(&data, "status").as_deref() != Some("deleted") {
+            data["status"] = json!("deleted");
+            let change = TitleChange { data: Some(data), ..Default::default() };
+            self.core.library().update_title(title_id, change).await?;
+        }
+        Ok(())
     }
 
     /// Brings the seasons and episodes of a series in line with the provider: new ones added,
@@ -1121,7 +1122,8 @@ impl SeriesService {
             }
             if data::numbered_by(title).as_deref() == Some(data::TVDB) {
                 // A key that was refused is tried again with one series, not with every one.
-                let reason = if tvdb_tried { self.tvdb_out_of_reach() } else { self.tvdb_left_out() };
+                let reason =
+                    if tvdb_tried { self.out_of_reach(data::TVDB) } else { self.left_out(data::TVDB) };
                 if let Some(reason) = reason {
                     kept += 1;
                     kept_because = reason;

@@ -32,13 +32,12 @@ fn field(core: &Core, key: &str) -> Expr {
     }
 }
 
-/// The series whose status is this one, in the order of their names, without their data.
-pub(crate) async fn with_status(core: &Core, status: &str) -> mediarr_core::Result<Vec<(i64, String)>> {
+/// The ids of the series whose status is this one, in the order of their names.
+pub(crate) async fn with_status(core: &Core, status: &str) -> mediarr_core::Result<Vec<i64>> {
     use mediarr_db::sea_orm::sea_query::ExprTrait;
     Ok(title::Entity::find()
         .select_only()
         .column(title::Column::Id)
-        .column(title::Column::Name)
         .filter(title::Column::MediaType.eq(crate::MEDIA_TYPE))
         .filter(field(core, "status").eq(status))
         .order_by_asc(title::Column::SortKey)

@@ -545,6 +545,24 @@ impl MovieService {
         found.ok_or_else(|| Error::not_found(format!("title {title_id}")))
     }
 
+    /// Why TMDB is not asked for films, if it is not: it has no key, refused the one it has, or
+    /// the user took it off the sources.
+    fn tmdb_out_of_reach(&self) -> Option<String> {
+        let gateway = self.gateway().ok()?;
+        let status = gateway.provider("tmdb").ok()?;
+        let sources = gateway.settings().sources.remove(MEDIA_TYPE).map(|order| order.lookup);
+        let why = if !sources.unwrap_or_default().iter().any(|provider| provider == "tmdb") {
+            "is not among the sources of movies"
+        } else if !status.configured {
+            "needs a key, and none is set"
+        } else if status.key_rejected {
+            "refused the key that is set"
+        } else {
+            return None;
+        };
+        Some(format!("{} {why}", status.name))
+    }
+
     /// The film as TMDB has it now, and whether every source asked has answered. One TMDB no
     /// longer has is marked as deleted, as upstream marks it, and the error is passed on.
     async fn fetch_again(&self, title_id: i64, source: &str, id: &str) -> Result<(Movie, bool)> {
@@ -566,7 +584,12 @@ impl MovieService {
                     }
                 }
             }
-            Err(Error::NotFound(what)) => what,
+            // Only TMDB can say that a film is gone. That another provider does not know its
+            // number means nothing.
+            Err(Error::NotFound(what)) => match self.tmdb_out_of_reach() {
+                Some(reason) => return Err(Error::conflict(format!("the movie stays as it is: {reason}"))),
+                None => what,
+            },
             Err(other) => return Err(other),
         };
         let _writing = TITLE_DATA.lock().await;

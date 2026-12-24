@@ -12,7 +12,7 @@ pub mod service;
 pub mod settings;
 pub mod stats;
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -281,15 +281,15 @@ impl Extension for TvExtension {
             TaskDefinition::every(commands::UPDATE_SCENE_MAPPING, Duration::from_secs(3 * 3600))
                 .min(Duration::from_secs(3600)),
         )?;
-        core.health().register(Arc::new(RemovedSeriesCheck(core.clone())));
+        core.health().register(Arc::new(RemovedSeriesCheck(series.clone())));
         core.health().register(Arc::new(SeriesNumberingCheck(series.clone())));
         core.provide(series);
         Ok(())
     }
 }
 
-/// Upstream's `RemovedSeriesCheck`: series TheTVDB no longer knows.
-struct RemovedSeriesCheck(Core);
+/// Upstream's `RemovedSeriesCheck`: series the provider they come from no longer knows.
+struct RemovedSeriesCheck(Arc<service::SeriesService>);
 
 #[async_trait::async_trait]
 impl HealthCheck for RemovedSeriesCheck {
@@ -302,43 +302,35 @@ impl HealthCheck for RemovedSeriesCheck {
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
-        let Ok(removed) = removed_series(&self.0).await else { return Vec::new() };
-        match removed.as_slice() {
-            [] => Vec::new(),
-            [one] => vec![HealthIssue {
+        let Ok(removed) = removed_series(self.0.core()).await else { return Vec::new() };
+        removed
+            .into_iter()
+            .map(|(provider, series)| HealthIssue {
                 source: self.name().into(),
                 level: Level::Error,
-                message: format!("Series {one} was removed from TheTVDB"),
-            }],
-            many => vec![HealthIssue {
-                source: self.name().into(),
-                level: Level::Error,
-                message: format!("Series {} were removed from TheTVDB", many.join(", ")),
-            }],
-        }
+                message: format!(
+                    "Series {} {} removed from {}",
+                    series.join(", "),
+                    if series.len() == 1 { "was" } else { "were" },
+                    self.0.provider_name(&provider)
+                ),
+            })
+            .collect()
     }
 }
 
-/// The series marked as gone from the metadata providers, each with its TVDB id.
-async fn removed_series(core: &Core) -> mediarr_core::Result<Vec<String>> {
-    let series = data::with_status(core, "deleted").await?;
-    if series.is_empty() {
-        return Ok(Vec::new());
+/// The series marked as gone, each with its TVDB id, by the metadata provider they come from.
+async fn removed_series(core: &Core) -> mediarr_core::Result<BTreeMap<String, Vec<String>>> {
+    let ids = data::with_status(core, "deleted").await?;
+    let mut removed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for title in core.library().titles(&ids).await? {
+        let provider = data::numbered_by(&title).unwrap_or_else(|| data::TVDB.to_string());
+        removed.entry(provider).or_default().push(match data::tvdb_id(&title) {
+            Some(tvdb) => format!("{} (tvdbid {tvdb})", title.name),
+            None => title.name,
+        });
     }
-    let tvdb: HashMap<i64, String> = core
-        .library()
-        .links_of(MEDIA_TYPE, data::TVDB)
-        .await?
-        .into_iter()
-        .map(|(tvdb, title)| (title, tvdb))
-        .collect();
-    Ok(series
-        .into_iter()
-        .map(|(id, name)| match tvdb.get(&id) {
-            Some(tvdb) => format!("{name} (tvdbid {tvdb})"),
-            None => name,
-        })
-        .collect())
+    Ok(removed)
 }
 
 /// Series that are not refreshed because TheTVDB, which their episodes are numbered by, does
@@ -356,7 +348,7 @@ impl HealthCheck for SeriesNumberingCheck {
     }
 
     async fn check(&self) -> Vec<HealthIssue> {
-        let Some(reason) = self.0.tvdb_out_of_reach() else { return Vec::new() };
+        let Some(reason) = self.0.out_of_reach(data::TVDB) else { return Vec::new() };
         let Ok(count) = data::numbered_by_tvdb(self.0.core()).await else { return Vec::new() };
         if count == 0 {
             return Vec::new();
