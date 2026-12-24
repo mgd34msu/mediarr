@@ -54,7 +54,6 @@ const NOT_HERE: &[&str] = &[
     "debug",
     "branch",
     "auto_update",
-    "single_language",
     "page_size",
     "theme",
     "use_sonarr",
