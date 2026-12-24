@@ -69,13 +69,18 @@ export function PermissionEditor({ value, onChange, grantable = null }: { value:
   if (!permissions.data) return <Loading label={t("Loading the permissions")} compact />;
   const all = permissions.data;
   const top = all.filter((info) => info.parent === null);
+  const mayGive = (bit: number) => grantable === null || holds(grantable, PERMISSION.ADMIN) || holds(grantable, bit);
+  // A role with a permission the person may not give would be refused as a whole; one they may
+  // not take away either stays.
+  const offered = (roles.data ?? []).filter((role) => all.every((info) => !holds(role.permissions, info.value) || mayGive(info.value)));
+  const startFrom = (role: number) => all.reduce((next, info) => (mayGive(info.value) ? next : withBit(next, info.value, holds(value, info.value))), role);
   return (
     <div className="flex flex-col gap-3">
-      {roles.data && roles.data.length > 0 ? (
+      {offered.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm text-ink-muted">{t("Start from a role:")}</span>
-          {roles.data.map((role) => (
-            <Button key={role.id} variant="quiet" title={role.description} onClick={() => onChange(role.permissions)}>
+          {offered.map((role) => (
+            <Button key={role.id} variant="quiet" title={role.description} onClick={() => onChange(startFrom(role.permissions))}>
               {role.name}
             </Button>
           ))}
