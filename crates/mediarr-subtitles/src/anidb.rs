@@ -1,18 +1,24 @@
-//! The AniDB ids of anime episodes, for the providers that look subtitles up by them
-//! (AnimeTosho by AniDB episode id; Jimaku and TsukiHime by AniDB episode number). The
-//! series is found from its TVDB id and season in the Anime-Lists mapping; the episode id is
-//! asked of AniDB's HTTP API with the client the user registered there (200 calls a day).
+//! The ids anime is looked up by at the providers that need them: AniDB's for an episode
+//! (AnimeTosho by AniDB episode id; Jimaku and TsukiHime by AniDB episode number) and
+//! AniList's for a series season or a film (Jimaku and TsukiHime). The AniDB series is found
+//! from its TVDB id and season in the Anime-Lists mapping; the episode id is asked of AniDB's
+//! HTTP API with the client the user registered there (200 calls a day). The AniList id is
+//! read from the anime-lists project of Fribb, by AniDB series or by the film's IMDb id.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mediarr_http::{HttpClient, ReadAllowlist, Request};
+use serde_json::Value;
 
 use crate::settings::AnidbIntegration;
 use crate::video::Video;
 
 const MAPPINGS_URL: &str = "https://raw.githubusercontent.com/Anime-Lists/anime-lists/master/anime-list.xml";
 const API_URL: &str = "http://api.anidb.net:9001/httpapi";
+const ANILIST_IDS_URL: &str =
+    "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-mini.json";
 const DAY: Duration = Duration::from_secs(24 * 3600);
 const DAILY_LIMIT: u32 = 200;
 
@@ -27,10 +33,18 @@ struct Anime {
     mappings: Vec<(String, i32, String)>,
 }
 
+/// The AniList ids, by the AniDB series and by the IMDb id of a film.
+#[derive(Debug, Default)]
+struct AniListIds {
+    by_anidb: HashMap<i64, i64>,
+    by_imdb: HashMap<String, i64>,
+}
+
 /// What is kept between searches.
 #[derive(Debug, Default)]
 pub struct Cache {
     mappings: Option<(Instant, Vec<Anime>)>,
+    anilist: Option<(Instant, Arc<AniListIds>)>,
     /// Episode number (as AniDB writes it) to episode id, per AniDB series.
     episodes: HashMap<i64, (Instant, Vec<(String, i64)>)>,
     /// The API calls of the current day.
@@ -204,27 +218,98 @@ async fn episode_id(
     Ok(found)
 }
 
+fn parse_anilist_ids(json: &str) -> Result<AniListIds, String> {
+    let list: Vec<Value> =
+        serde_json::from_str(json).map_err(|e| format!("the AniList id list could not be read: {e}"))?;
+    let mut ids = AniListIds::default();
+    for anime in list {
+        let Some(anilist) = anime["anilist_id"].as_i64() else { continue };
+        if let Some(anidb) = anime["anidb_id"].as_i64() {
+            ids.by_anidb.insert(anidb, anilist);
+        }
+        // Series share their IMDb id across seasons and specials, so only a film is found by
+        // it.
+        if anime["type"].as_str() == Some("MOVIE") {
+            for imdb in anime["imdb_id"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                ids.by_imdb.entry(imdb.to_string()).or_insert(anilist);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+async fn anilist_ids(
+    http: &HttpClient,
+    cache: &tokio::sync::Mutex<Cache>,
+) -> Result<Arc<AniListIds>, String> {
+    {
+        let cache = cache.lock().await;
+        if let Some((at, ids)) = &cache.anilist
+            && at.elapsed() < DAY
+        {
+            return Ok(ids.clone());
+        }
+    }
+    let request = Request::get(ANILIST_IDS_URL).map_err(|e| e.to_string())?.timeout(Duration::from_secs(30));
+    let response = client(http, ANILIST_IDS_URL)?.execute(request).await.map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("the AniList id list answered {}", response.status()));
+    }
+    let text = response.text().await.map_err(|e| e.to_string())?;
+    let ids = Arc::new(parse_anilist_ids(&text)?);
+    cache.lock().await.anilist = Some((Instant::now(), ids.clone()));
+    Ok(ids)
+}
+
+/// The AniList id of the video: of the AniDB series its season belongs to, or of the film.
+async fn refine_anilist(
+    http: &HttpClient,
+    cache: &tokio::sync::Mutex<Cache>,
+    video: &mut Video,
+) -> Result<(), String> {
+    if video.is_movie() {
+        let Some(imdb) = video.imdb_id.clone().filter(|_| video.anilist_id.is_none()) else {
+            return Ok(());
+        };
+        video.anilist_id = anilist_ids(http, cache).await?.by_imdb.get(&imdb).copied();
+    } else if let Some(series) = video.anidb_id {
+        // The season's own id comes first: one the library has for the series names its
+        // first season.
+        if let Some(id) = anilist_ids(http, cache).await?.by_anidb.get(&series) {
+            video.anilist_id = Some(*id);
+        }
+    }
+    Ok(())
+}
+
 /// Fills in the AniDB series, episode id and season offset of an episode the library knows
-/// by its TVDB id. Nothing changes when the series is not in the mapping list.
+/// by its TVDB id, and the AniList id of an episode or a film. Nothing changes when the lists
+/// do not have it.
 pub async fn refine(
     http: &HttpClient,
     cache: &tokio::sync::Mutex<Cache>,
     settings: &AnidbIntegration,
     video: &mut Video,
 ) -> Result<(), String> {
-    if !video.is_episode() || video.anidb_id.is_some() {
-        return Ok(());
+    let mut episode_of_series = None;
+    if video.is_episode()
+        && video.anidb_id.is_none()
+        && let (Some(tvdb), Some(episode)) = (video.series_tvdb_id, video.episode)
+    {
+        let season = video.season.unwrap_or(0);
+        let list = mappings(http, cache).await?;
+        if let Some((series, number, offset)) = show_information(&list, tvdb, season, episode) {
+            video.anidb_id = Some(series);
+            video.anidb_season_offset = Some(-offset);
+            episode_of_series = Some((series, number));
+        }
     }
-    let (Some(tvdb), Some(episode)) = (video.series_tvdb_id, video.episode) else { return Ok(()) };
-    let season = video.season.unwrap_or(0);
-    let list = mappings(http, cache).await?;
-    let Some((series, number, offset)) = show_information(&list, tvdb, season, episode) else {
-        return Ok(());
-    };
-    video.anidb_id = Some(series);
-    video.anidb_season_offset = Some(-offset);
-    if video.anidb_episode_id.is_none() && !settings.client.trim().is_empty() {
+    let anilist = refine_anilist(http, cache, video).await;
+    if let Some((series, number)) = episode_of_series
+        && video.anidb_episode_id.is_none()
+        && !settings.client.trim().is_empty()
+    {
         video.anidb_episode_id = episode_id(http, cache, settings, series, number).await?;
     }
-    Ok(())
+    anilist
 }

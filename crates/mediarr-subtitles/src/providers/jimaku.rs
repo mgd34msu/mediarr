@@ -22,6 +22,53 @@ fn is_archive(name: &str) -> bool {
     ARCHIVES.iter().any(|a| name.ends_with(a))
 }
 
+/// The names an entry of the video's title, or of its season, may carry, the closest first.
+/// Entries of later seasons are told apart only by their names.
+fn entry_names(video: &Video) -> Vec<String> {
+    let mut names = Vec::new();
+    let season = video.season.filter(|_| video.is_episode());
+    for title in video.titles() {
+        match season {
+            // Specials are filed under names of their own, which say nothing about ours.
+            Some(0) => {}
+            Some(n) if n > 1 => {
+                let ordinal = match (n % 10, n % 100) {
+                    (1, v) if v != 11 => "st",
+                    (2, v) if v != 12 => "nd",
+                    (3, v) if v != 13 => "rd",
+                    _ => "th",
+                };
+                names.push(format!("{title} {n}"));
+                names.push(format!("{title} season {n}"));
+                names.push(format!("{title} {n}{ordinal} season"));
+                if let Some(roman) = ["II", "III", "IV", "V", "VI"].get((n - 2) as usize) {
+                    names.push(format!("{title} {roman}"));
+                }
+            }
+            _ => {
+                if let Some(year) = video.year {
+                    names.push(format!("{title} {year}"));
+                }
+                names.push(title);
+            }
+        }
+    }
+    names.iter().map(|n| simple(n)).filter(|n| !n.is_empty()).collect()
+}
+
+/// The entry that is the video's: by AniList id when it is known, else by name, as a search
+/// by name also lists other titles.
+fn entry_of<'a>(entries: &'a [Value], video: &Video) -> Option<&'a Value> {
+    if let Some(id) = video.anilist_id {
+        return entries.iter().find(|e| jint(e, "anilist_id") == Some(id));
+    }
+    entry_names(video).iter().find_map(|name| {
+        entries.iter().find(|e| {
+            ["name", "english_name", "japanese_name"].iter().any(|key| simple(&jstr(e, key)) == *name)
+        })
+    })
+}
+
 /// The languages a file name says it holds; Japanese when it says nothing clear.
 fn languages_of(name: &str) -> Vec<String> {
     let dots: Vec<&str> = name.split('.').collect();
@@ -191,9 +238,7 @@ impl Provider for Jimaku {
         }
         let Some(data) = data else { return Ok(Vec::new()) };
         let entries = data.as_array().cloned().unwrap_or_default();
-        let Some(entry) = entries.iter().find(|e| jint(e, "anilist_id") == video.anilist_id) else {
-            return Ok(Vec::new());
-        };
+        let Some(entry) = entry_of(&entries, video) else { return Ok(Vec::new()) };
         let entry_id = jstr(entry, "id");
         let entry_name = jstr(entry, "name");
         let is_movie =
