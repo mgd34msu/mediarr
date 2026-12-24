@@ -189,6 +189,24 @@ pub fn results(
         for g in &rel.genres {
             attr(&mut out, prefix, "genre", g);
         }
+        for l in &rel.languages {
+            attr(&mut out, prefix, "language", l);
+        }
+        for l in &rel.subs {
+            attr(&mut out, prefix, "subs", l);
+        }
+        for (name, v) in [
+            ("author", &rel.author),
+            ("booktitle", &rel.book_title),
+            ("artist", &rel.artist),
+            ("album", &rel.album),
+            ("label", &rel.label),
+            ("track", &rel.track),
+        ] {
+            if let Some(v) = v.as_deref() {
+                attr(&mut out, prefix, name, v);
+            }
+        }
         if let Some(p) = rel.poster_url.as_deref() {
             attr(&mut out, prefix, "coverurl", p);
         }
@@ -223,18 +241,18 @@ pub fn results(
             if let Some(f) = rel.minimum_seed_time {
                 attr(&mut out, prefix, "minimumseedtime", f);
             }
-            for flag in &rel.indexer_flags {
-                let tag = match flag {
-                    IndexerFlag::Internal => "internal",
-                    IndexerFlag::Scene => "scene",
-                    IndexerFlag::FreeLeech => "freeleech",
-                    IndexerFlag::HalfLeech => "halfleech",
-                    IndexerFlag::DoubleUpload => "doubleupload",
-                    IndexerFlag::NeutralLeech => "neutralleech",
-                    IndexerFlag::Exclusive => "exclusive",
-                };
-                attr(&mut out, prefix, "tag", tag);
-            }
+        }
+        for flag in &rel.indexer_flags {
+            let tag = match flag {
+                IndexerFlag::Internal => "internal",
+                IndexerFlag::Scene => "scene",
+                IndexerFlag::FreeLeech => "freeleech",
+                IndexerFlag::HalfLeech => "halfleech",
+                IndexerFlag::DoubleUpload => "doubleupload",
+                IndexerFlag::NeutralLeech => "neutralleech",
+                IndexerFlag::Exclusive => "exclusive",
+            };
+            attr(&mut out, prefix, "tag", tag);
         }
         out.push_str("    </item>\n");
     }
