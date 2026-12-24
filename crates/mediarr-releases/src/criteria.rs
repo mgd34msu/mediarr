@@ -101,7 +101,8 @@ pub(crate) fn read_album(
     albums: &[&str],
 ) -> Option<ParsedAlbum> {
     let title = without_tags(title);
-    let scene = title.contains('_');
+    // Where every part is one word, a scene name has no `_`.
+    let scene = title.contains('_') || !title.trim().contains(' ');
     let with_rest = words_with_rest(title);
     let words: Vec<&str> = with_rest.iter().map(|(word, _)| *word).collect();
     // How many words the artist takes, and the name they stand for.
