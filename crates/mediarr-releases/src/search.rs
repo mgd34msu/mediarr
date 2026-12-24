@@ -549,8 +549,6 @@ struct Searched {
     decided: Vec<(DecisionContext, Vec<Decision>)>,
     /// Releases the indexers returned.
     found: usize,
-    /// Why nothing could be searched, when no indexer that was to answer did.
-    unanswered: Option<String>,
 }
 
 /// Searches for releases of library titles and grabs them.
@@ -629,12 +627,7 @@ impl ReleaseSearch {
         let source = DecisionSource::InteractiveSearch;
         let detail = self.core.library().get_title(request.title_id).await?;
         let version = pick_version(&detail, request.version_id)?;
-        let Searched { mut decided, unanswered, .. } =
-            self.search(request, &detail, &[version], source, true).await?;
-        if let Some(why) = unanswered {
-            // An empty list would say that there are no releases.
-            return Err(Error::conflict(format!("No indexer could be searched. {why}")));
-        }
+        let Searched { mut decided, .. } = self.search(request, &detail, &[version], source, true).await?;
         let Some((ctx, decisions)) = decided.pop() else { return Ok(Vec::new()) };
         let now = Utc::now();
         let mut out = Vec::with_capacity(decisions.len());
@@ -688,7 +681,7 @@ impl ReleaseSearch {
     ) -> Result<AutomaticSearchResult> {
         let detail = self.core.library().get_title(request.title_id).await?;
         let versions = versions_to_grab(&detail, request)?;
-        let Searched { decided, found, .. } = self.search(request, &detail, &versions, source, false).await?;
+        let Searched { decided, found } = self.search(request, &detail, &versions, source, false).await?;
         let mut result = AutomaticSearchResult { found, ..Default::default() };
         for (ctx, decisions) in decided {
             self.grab_best(&ctx, &decisions, source, &mut result).await?;
@@ -1361,6 +1354,10 @@ impl ReleaseSearch {
             }
         }
         let found = releases.len();
+        if !answered && found == 0 && !failures.is_empty() {
+            let why = failures.into_iter().collect::<Vec<_>>().join("; ");
+            return Err(Error::conflict(format!("No indexer could be searched. {why}")));
+        }
         let known: HashMap<i64, IndexerResource> =
             indexers.for_use(&usage).await?.into_iter().map(|i| (i.id, i)).collect();
         let minimums = app_minimum_seeders(&indexers).await?;
@@ -1391,9 +1388,7 @@ impl ReleaseSearch {
             decisions.extend(unmapped);
             decided.push((ctx, decisions));
         }
-        let unanswered = (!answered && found == 0 && !failures.is_empty())
-            .then(|| failures.into_iter().collect::<Vec<_>>().join("; "));
-        Ok(Searched { decided, found, unanswered })
+        Ok(Searched { decided, found })
     }
 
     /// Everything the engine reads about the title.
