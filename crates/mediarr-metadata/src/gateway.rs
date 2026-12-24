@@ -118,6 +118,11 @@ pub struct Mappings {
     pub scene_numbers: Vec<SceneNumber>,
     pub scene_names: Vec<SceneName>,
     pub anime: Vec<AnimeEntry>,
+    /// A source of scene numbers and names could not be asked: that there are none here says
+    /// nothing about the series.
+    pub scene_unanswered: bool,
+    /// The same for a source of anime entries.
+    pub anime_unanswered: bool,
 }
 
 /// The settings of the gateway as the user sees them: every media type that has metadata
@@ -234,6 +239,11 @@ fn outcome_of(error: &Error) -> Outcome {
         | Error::Unavailable { .. }
         | Error::Internal(_) => Outcome::Unreachable,
     }
+}
+
+/// Whether a source failed to say anything, so that nothing is known of what it would have said.
+fn went_unanswered(error: &Error) -> bool {
+    matches!(outcome_of(error), Outcome::Unreachable | Outcome::RateLimited)
 }
 
 fn skipped(runtime: &Runtime, outcome: Outcome, detail: impl Into<String>) -> SourceReport {
@@ -1356,6 +1366,7 @@ impl Gateway {
                     Ok(any)
                 }
                 .await;
+                mappings.scene_unanswered |= outcome.as_ref().is_err_and(went_unanswered);
             }
             if let Some(anime) = provider.anime_mappings()
                 && let Some((scheme, own)) =
@@ -1369,7 +1380,10 @@ impl Gateway {
                         }
                         Ok(any || outcome.unwrap_or(false))
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        mappings.anime_unanswered |= went_unanswered(&error);
+                        Err(error)
+                    }
                 };
             }
             match outcome {

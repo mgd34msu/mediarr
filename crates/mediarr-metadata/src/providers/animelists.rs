@@ -127,7 +127,11 @@ pub(crate) fn list_ask() -> Result<Ask> {
 
 impl AnimeLists {
     async fn list(&self, session: &Session) -> Result<Arc<Vec<AnimeEntry>>> {
-        let fetched = session.text(Class::AnimeList, list_ask()?).await?;
+        // Without the list nothing is known about any series.
+        let fetched = session.text(Class::AnimeList, list_ask()?).await.map_err(|error| match error {
+            Error::NotFound(what) => Error::unexpected(INFO.name, format!("there is no {what}")),
+            other => other,
+        })?;
         let known = self.read.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some((at, list)) = known
             && at == fetched.fetched_at
