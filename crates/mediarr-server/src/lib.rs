@@ -57,6 +57,11 @@ pub enum StartError {
 /// stop, a restart or an in-place update open for ever.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
+/// How long stopping may take in all: open connections, changes that outlived their request and
+/// running commands together. Docker and systemd are told to wait 45 seconds before they end the
+/// process by force; the rest is for writing out the log and closing the database.
+const STOP_WITHIN: Duration = Duration::from_secs(35);
+
 /// The media types this application serves.
 pub fn media_modules() -> Vec<Arc<dyn MediaModule>> {
     vec![Arc::new(mediarr_movies::Movies), Arc::new(mediarr_tv::Tv), Arc::new(mediarr_music::Music)]
@@ -586,6 +591,17 @@ async fn serve_opened(
             std::process::exit(0);
         });
     }
+    // The commands are told first. The waiting ones stay in the queue for the next start, and the
+    // running ones have the whole time to end in, not just what the open connections leave.
+    let stop_begun = Arc::new(std::sync::OnceLock::new());
+    {
+        let (begun, core, stop_begun) = (until_ended(ended.clone()), core.clone(), stop_begun.clone());
+        tokio::spawn(async move {
+            begun.await;
+            let _ = stop_begun.set(std::time::Instant::now());
+            core.begin_stop().await;
+        });
+    }
     follow_console_level(&core);
     let host: mediarr_core::host::HostSettings = core.settings().get();
     let https =
@@ -628,8 +644,10 @@ async fn serve_opened(
     };
     // Changes that outlived their request (a move or import whose caller left) run against a
     // live core; give them a moment to finish before it is stopped.
-    api::wait_for_finishing_changes(Duration::from_secs(20)).await;
-    core.stop(Duration::from_secs(20)).await;
+    let stop_begun = *stop_begun.get_or_init(std::time::Instant::now);
+    let left = || STOP_WITHIN.saturating_sub(stop_begun.elapsed());
+    api::wait_for_finishing_changes(left().min(Duration::from_secs(20))).await;
+    core.stop(left()).await;
     // The last things this run reports, said while the stored log still takes them: closing
     // the core is what writes them out and ends the stored log.
     if let Err(error) = &served {

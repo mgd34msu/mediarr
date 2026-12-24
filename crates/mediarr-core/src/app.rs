@@ -643,6 +643,14 @@ impl Core {
         self.close().await;
     }
 
+    /// Starts no more background work and asks the running commands to end, without waiting for
+    /// them. For the moment a stop is asked for, while open requests are still answered;
+    /// [`Core::stop`] comes after it.
+    pub async fn begin_stop(&self) {
+        self.inner.scheduler.shutdown();
+        self.inner.commands.begin_shutdown().await;
+    }
+
     /// Stops background work, giving running commands up to `grace` to end. The stored log
     /// and the database stay open: what is reported after this, such as the process saying
     /// that it stopped, is still stored. [`Core::close`] ends that.

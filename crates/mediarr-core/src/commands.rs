@@ -844,10 +844,9 @@ impl CommandQueue {
         Ok(changed.rows_affected)
     }
 
-    /// Stops starting new commands, asks running ones to stop and waits for them up to `grace`.
-    /// A command that stops because of this ends as `stopped`; one that finishes its work in
-    /// that time without looking at the request ends as `completed`.
-    pub async fn shutdown(&self, grace: Duration) {
+    /// Starts no more commands and asks the running ones to stop, without waiting for them.
+    /// The commands that are left waiting run after the next start.
+    pub async fn begin_shutdown(&self) {
         {
             // Under the gate, so that no decision to start a command is half made while the
             // queue stops: whatever was started before this point is in `running` below.
@@ -861,6 +860,13 @@ impl CommandQueue {
                 run.cancel.request(StopCause::Shutdown);
             }
         }
+    }
+
+    /// Stops starting new commands, asks running ones to stop and waits for them up to `grace`.
+    /// A command that stops because of this ends as `stopped`; one that finishes its work in
+    /// that time without looking at the request ends as `completed`.
+    pub async fn shutdown(&self, grace: Duration) {
+        self.begin_shutdown().await;
         let deadline = tokio::time::Instant::now().checked_add(grace);
         while deadline.is_none_or(|deadline| tokio::time::Instant::now() < deadline) {
             if self.inner.running.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
