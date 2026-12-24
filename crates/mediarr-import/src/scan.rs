@@ -93,6 +93,13 @@ fn is_passed_over(kind: ReleaseKind, relative: &str) -> bool {
     name.starts_with('.') || is_extra_video(kind, name) || parts.iter().any(|folder| !enter(folder))
 }
 
+/// Whether a recorded file was in the folder of its version from the start, and not imported from
+/// elsewhere. One that was renamed there still knows its first name.
+fn was_found_here(version: &Version, file: &MediaFile) -> bool {
+    let first = file.original_path.as_deref().filter(|path| !path.trim().is_empty());
+    first.is_none_or(|path| Path::new(path).starts_with(&version.path))
+}
+
 /// The folder of one disc of an album, such as `CD1`, `Disc 2` or `Stone Garden (Disk 02)`:
 /// what comes before the number, without the word for the disc (upstream Lidarr's
 /// `MultiDiscMarkers`).
@@ -355,7 +362,7 @@ impl Pipeline {
         }
         // The next better release replaces every recorded file of a film.
         if kind == ReleaseKind::Movie && kept.len() > 1 {
-            let film = kept.iter().max_by_key(|f| (f.original_path.is_some(), f.size)).map(|f| f.id);
+            let film = kept.iter().max_by_key(|f| (!was_found_here(version, f), f.size)).map(|f| f.id);
             let (film, others): (Vec<_>, Vec<_>) = kept.into_iter().partition(|f| Some(f.id) == film);
             for file in &others {
                 self.drop_record(file, "is not the film, which has one file", result).await?;
