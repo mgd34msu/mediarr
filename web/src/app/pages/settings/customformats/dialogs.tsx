@@ -103,7 +103,7 @@ export function FormatDialog({
           onChange={setIncludeWhenRenaming}
         />
         <section aria-label={t("Conditions")} className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-semibold">{t("Conditions")}</h3>
             <Button icon="plus" onClick={() => setPicking(true)}>
               {t("Add condition")}
@@ -298,7 +298,7 @@ export function NoFormats({ onAdd, onImport }: { onAdd: () => void; onImport: ()
       icon="edit"
       title={t("No custom format yet")}
       action={
-        <div className="flex gap-2">
+        <div className="flex flex-wrap justify-center gap-2">
           <Button icon="plus" onClick={onAdd}>
             {t("Add format")}
           </Button>

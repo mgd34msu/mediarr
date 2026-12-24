@@ -626,7 +626,7 @@ export function MaintenanceRulesPage() {
                       <h2 id="maintenance-rules-heading" className="text-lg font-semibold">
                         {t("Rules")}
                       </h2>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <Button icon="plus" onClick={() => setEditing({ rule: null, kind: "stalled" })}>
                           {t("Stalled-download rule")}
                         </Button>

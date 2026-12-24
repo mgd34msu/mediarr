@@ -757,11 +757,11 @@ export function ConnectPage() {
           <QueryView query={notifications} loading={t("Loading connections")} failure={t("The connections could not be loaded.")}>
             {(list) => (
               <section aria-labelledby="connections-heading" className="flex flex-col gap-3">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 id="connections-heading" className="text-lg font-semibold">
                     {t("Connections")}
                   </h2>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {list.length > 0 ? (
                       <Button icon="play" busy={testAll.isPending} onClick={() => testAll.mutate(undefined)}>
                         {t("Test all")}

@@ -289,7 +289,7 @@ export function AutoTagging() {
         <h2 id="auto-tagging" className="text-lg font-semibold">
           {t("Auto tagging")}
         </h2>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button icon="refresh" busy={apply.isPending} disabled={(rules.data?.length ?? 0) === 0} onClick={() => apply.mutate(undefined)}>
             {t("Apply now")}
           </Button>

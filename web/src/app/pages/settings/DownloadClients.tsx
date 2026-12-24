@@ -449,7 +449,7 @@ export function DownloadClientsPage() {
           <QueryView query={clients} loading={t("Loading download clients")} failure={t("The download clients could not be loaded.")}>
             {(list) => (
               <section aria-labelledby="clients-heading" className="flex flex-col gap-3">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 id="clients-heading" className="text-lg font-semibold">
                     {t("Download clients")}
                   </h2>

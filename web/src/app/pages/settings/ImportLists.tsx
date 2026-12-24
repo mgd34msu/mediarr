@@ -633,7 +633,7 @@ function SyncOptions() {
         disabled={!task}
         onChange={(event) => setHours(event.target.value)}
       />
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button variant="primary" busy={save.isPending} disabled={!task || error !== undefined || hours === null} onClick={() => save.mutate(undefined)}>
           {t("Save")}
         </Button>
@@ -788,7 +788,7 @@ function Exclusions({ schema }: { schema: ImportListSchema }) {
         <h2 id="exclusions-heading" className="text-lg font-semibold">
           {t("Exclusions")}
         </h2>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {selected.size > 0 ? (
             <Button variant="danger" icon="trash" onClick={() => setRemoving([...selected].map(Number))}>
               {t("Remove {size}", { size: selected.size })}
@@ -884,7 +884,7 @@ export function ImportListsPage() {
             <QueryView query={lists} loading={t("Loading import lists")} failure={t("The import lists could not be loaded.")}>
               {(list) => (
                 <section aria-labelledby="lists-heading" className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <h2 id="lists-heading" className="text-lg font-semibold">
                       {t("Import lists")}
                     </h2>

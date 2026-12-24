@@ -216,7 +216,7 @@ export function splitTerms(text: string): string[] {
 export function SectionHeading({ id, title, action, children }: { id: string; title: string; action?: ReactNode; children?: ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id={id} className="text-lg font-semibold">
           {title}
         </h2>

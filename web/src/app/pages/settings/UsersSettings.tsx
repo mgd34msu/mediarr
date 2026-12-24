@@ -300,7 +300,7 @@ function OidcSecret() {
         value={secret}
         onChange={(event) => setSecret(event.target.value)}
       />
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         {state.data?.set ? (
           <Button onClick={() => setRemoving(true)}>{t("Remove secret")}</Button>
         ) : null}
@@ -761,7 +761,7 @@ function Sliders() {
   const reset = useAction(() => apiPost("/discover/slider/reset"), { refresh: ["discoverSlider"], done: () => t("The rows are as they were at first"), failed: t("The rows were not reset."), onDone: () => setResetting(false) });
   return (
     <Section title={t("Discover rows")} about={t("The rows of Discover, in their order. Turned off rows are not shown.")}>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button icon="plus" onClick={() => setEditing("new")}>
           {t("Add a row")}
         </Button>

@@ -179,7 +179,7 @@ export function RootFoldersPage() {
                   const own = list.filter((folder) => folder.mediaType === type.id);
                   return (
                     <section key={type.id} aria-labelledby={`folders-${type.id}`} data-testid={`folders-${type.area}`}>
-                      <div className="mb-3 flex items-center justify-between gap-3">
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                         <h2 id={`folders-${type.id}`} className="flex items-center gap-2 text-lg font-semibold">
                           <Icon name={type.icon} className="size-5 text-ink-muted" />
                           {type.plural}

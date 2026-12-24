@@ -306,7 +306,7 @@ function ServerCard({ server, safeMode }: { server: MediaServerView; safeMode: b
         </div>
       ) : null}
       <div className="mt-4">
-        <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold">{t("Libraries")}</h3>
           <Button variant="quiet" icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
             {t("Read again")}
