@@ -644,20 +644,50 @@ function SyncOptions() {
   );
 }
 
+type MediaKind = ImportListSchema["mediaTypes"][number]["kind"];
+
+/** The identifiers by which the titles of each kind are known, and what to say when none is given. */
+const EXCLUSION_IDS: Record<MediaKind, { none: string; fields: { source: string; label: string; placeholder?: string }[] }> = {
+  movie: {
+    none: t("Give the TMDb id or the IMDb id."),
+    fields: [
+      { source: "tmdb", label: t("TMDb id") },
+      { source: "imdb", label: t("IMDb id"), placeholder: "tt0000000" },
+    ],
+  },
+  series: {
+    none: t("Give the TVDB, TMDb or IMDb id."),
+    fields: [
+      { source: "tvdb", label: t("TVDB id") },
+      { source: "tmdb", label: t("TMDb id") },
+      { source: "imdb", label: t("IMDb id"), placeholder: "tt0000000" },
+    ],
+  },
+  music: {
+    none: t("Give the MusicBrainz id of the artist."),
+    fields: [{ source: "musicbrainz", label: t("MusicBrainz artist id"), placeholder: "00000000-0000-0000-0000-000000000000" }],
+  },
+};
+
 function ExclusionForm({ mediaTypes, onClose }: { mediaTypes: ImportListSchema["mediaTypes"]; onClose: () => void }) {
   const [mediaType, setMediaType] = useState(mediaTypes[0]?.id ?? "");
   const [title, setTitle] = useState("");
   const [year, setYear] = useState("");
-  const [tmdb, setTmdb] = useState("");
-  const [imdb, setImdb] = useState("");
+  const [ids, setIds] = useState<Record<string, string>>({});
   const [tried, setTried] = useState(false);
   const yearNumber = year.trim() === "" ? null : Number(year);
   const yearError = yearNumber === null || (Number.isInteger(yearNumber) && yearNumber > 0 && yearNumber < 10000) ? undefined : t("A four digit year.");
-  const linksError = tmdb.trim() === "" && imdb.trim() === "" ? t("Give the TMDb id or the IMDb id.") : undefined;
+  const wanted = EXCLUSION_IDS[mediaTypes.find((one) => one.id === mediaType)?.kind ?? "movie"];
   const titleError = title.trim() === "" ? "Required." : undefined;
   const links: Record<string, string> = {};
-  if (tmdb.trim()) links.tmdb = tmdb.trim();
-  if (imdb.trim()) links.imdb = imdb.trim();
+  for (const { source } of wanted.fields) {
+    const id = (ids[source] ?? "").trim();
+    // Lists name MusicBrainz ids in small letters, and an exclusion matches letter for letter.
+    if (id) links[source] = source === "musicbrainz" ? id.toLowerCase() : id;
+  }
+  // The address of an artist's page, say, would be kept and never match anything.
+  const shapeError = links.musicbrainz && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(links.musicbrainz) ? t("The id at the end of the artist's address at MusicBrainz.") : undefined;
+  const linksError = Object.keys(links).length === 0 ? wanted.none : shapeError;
   const input: ImportListExclusionInput = { mediaType, links, title: title.trim(), year: yearNumber };
   const save = useAction(() => apiPost<ImportListExclusionResource>("/exclusions", input), {
     refresh: ["importListExclusion"],
@@ -697,8 +727,20 @@ function ExclusionForm({ mediaTypes, onClose }: { mediaTypes: ImportListSchema["
         ) : null}
         <TextField label={t("Title")} value={title} error={tried ? titleError : undefined} onChange={(event) => setTitle(event.target.value)} autoComplete="off" required />
         <TextField label={t("Year")} inputMode="numeric" value={year} error={tried ? yearError : undefined} onChange={(event) => setYear(event.target.value)} autoComplete="off" />
-        <TextField label={t("TMDb id")} inputMode="numeric" value={tmdb} error={tried ? linksError : undefined} onChange={(event) => setTmdb(event.target.value)} autoComplete="off" />
-        <TextField label={t("IMDb id")} placeholder="tt0000000" value={imdb} onChange={(event) => setImdb(event.target.value)} autoComplete="off" />
+        {wanted.fields.map((field, index) => (
+          <TextField
+            key={field.source}
+            label={field.label}
+            placeholder={field.placeholder}
+            inputMode={field.source === "tmdb" || field.source === "tvdb" ? "numeric" : undefined}
+            value={ids[field.source] ?? ""}
+            error={tried && index === 0 ? linksError : undefined}
+            onChange={(event) => setIds({ ...ids, [field.source]: event.target.value })}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+        ))}
       </form>
     </Dialog>
   );
