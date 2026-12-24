@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use chrono::{Duration as ChronoDuration, Utc};
 use futures_util::FutureExt;
 use mediarr_core::events::Action;
+use mediarr_db::sea_orm::sea_query::Expr;
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 use serde_json::{Value, json};
 
@@ -73,6 +74,9 @@ impl HistoryAction {
         }
     }
 }
+
+/// The actions that change the text of a subtitle, but not whose it is.
+const SAME_SUBTITLE: [&str; 2] = ["synced", "modified"];
 
 /// A record for the history.
 #[derive(Debug, Clone, Default)]
@@ -255,49 +259,50 @@ impl Subtitles {
     }
 
     /// The external subtitle files of a media file: beside it, and in the subtitle folder.
+    /// `None` when the media file is not there.
     async fn external_files(
         &self,
         media: &SubtitleMedia,
         settings: &SubtitleSettings,
-    ) -> Vec<(PathBuf, SubLang, u64)> {
+    ) -> Option<Vec<(PathBuf, SubLang, u64)>> {
         let fs = self.core().fs();
         let stem = media.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut dirs = vec![media.path.parent().map(Path::to_path_buf).unwrap_or_default()];
+        if !fs.exists(&media.path).await {
+            return None;
+        }
+        let beside = media.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut listed = fs.read_dir(&beside).await.ok()?;
         let folder = output::folder_for(&media.path, settings);
-        if !dirs.contains(&folder) {
-            dirs.push(folder);
+        if folder != beside {
+            listed.extend(fs.read_dir(&folder).await.unwrap_or_default());
         }
         let mut out = Vec::new();
-        for dir in dirs {
-            let Ok(entries) = fs.read_dir(&dir).await else { continue };
-            for entry in entries.into_iter().filter(|e| e.is_file) {
-                let name = entry.file_name.to_string_lossy().into_owned();
-                if !is_subtitle_file(&name) || !name.starts_with(&stem) {
-                    continue;
+        for entry in listed.into_iter().filter(|e| e.is_file) {
+            let name = entry.file_name.to_string_lossy().into_owned();
+            if !is_subtitle_file(&name) || !name.starts_with(&stem) {
+                continue;
+            }
+            let size = fs.metadata(&entry.path).await.map(|m| m.len()).unwrap_or(0);
+            let lang = match parse_file_name(&stem, &name) {
+                Some(lang) => Some(lang),
+                None => {
+                    // No language in the name: told by the text.
+                    let rest =
+                        name.get(stem.len()..).unwrap_or_default().trim_start_matches('.').to_lowercase();
+                    let marks: Vec<&str> = rest.split('.').collect();
+                    let forced = marks.iter().any(|m| crate::language::FORCED_MARKS.contains(m));
+                    let hi = marks.iter().any(|m| crate::language::HI_MARKS.contains(m));
+                    let bytes = if size < 5 * 1024 * 1024 { fs.read(&entry.path).await.ok() } else { None };
+                    bytes
+                        .and_then(|b| detect_language(&encoding::decode(&b, None).0))
+                        .map(|l| SubLang::new(l, forced, hi && !forced))
                 }
-                let size = fs.metadata(&entry.path).await.map(|m| m.len()).unwrap_or(0);
-                let lang = match parse_file_name(&stem, &name) {
-                    Some(lang) => Some(lang),
-                    None => {
-                        // No language in the name: told by the text.
-                        let rest =
-                            name.get(stem.len()..).unwrap_or_default().trim_start_matches('.').to_lowercase();
-                        let marks: Vec<&str> = rest.split('.').collect();
-                        let forced = marks.iter().any(|m| crate::language::FORCED_MARKS.contains(m));
-                        let hi = marks.iter().any(|m| crate::language::HI_MARKS.contains(m));
-                        let bytes =
-                            if size < 5 * 1024 * 1024 { fs.read(&entry.path).await.ok() } else { None };
-                        bytes
-                            .and_then(|b| detect_language(&encoding::decode(&b, None).0))
-                            .map(|l| SubLang::new(l, forced, hi && !forced))
-                    }
-                };
-                if let Some(lang) = lang {
-                    out.push((entry.path.clone(), lang, size));
-                }
+            };
+            if let Some(lang) = lang {
+                out.push((entry.path.clone(), lang, size));
             }
         }
-        out
+        Some(out)
     }
 
     /// Records what subtitles a media file has, and works out which it is missing.
@@ -317,7 +322,8 @@ impl Subtitles {
     pub async fn index_media(&self, media: &SubtitleMedia) -> Result<Vec<Entry>> {
         let settings = self.settings();
         let (profile, _) = self.profile_of(media).await?;
-        let external = self.external_files(media, &settings).await;
+        // A disk that is not mounted: what is known of the file stays until it is back.
+        let Some(external) = self.external_files(media, &settings).await else { return Ok(Vec::new()) };
         let probed = if settings.use_embedded_subs || settings.parse_embedded_audio_track {
             self.probe(media).await
         } else {
@@ -357,6 +363,8 @@ impl Subtitles {
         for (path, lang, size) in &external {
             let path_text = path.display().to_string();
             let before = old.iter().find(|o| o.path.as_deref() == Some(path_text.as_str()));
+            // A file of another size was changed outside Mediarr: it is not the provider's any more.
+            let same = before.filter(|b| b.size == *size as i64);
             rows.push(file::ActiveModel {
                 media_file_id: Set(media.file_id),
                 title_id: Set(media.title_id),
@@ -367,8 +375,8 @@ impl Subtitles {
                 size: Set(*size as i64),
                 embedded_track: Set(None),
                 codec: Set(path.extension().map(|e| e.to_string_lossy().to_lowercase())),
-                provider: Set(before.and_then(|b| b.provider.clone())),
-                score: Set(before.and_then(|b| b.score)),
+                provider: Set(same.and_then(|b| b.provider.clone())),
+                score: Set(same.and_then(|b| b.score)),
                 added_at: Set(before.map(|b| b.added_at).unwrap_or(now)),
                 ..Default::default()
             });
@@ -1059,6 +1067,14 @@ impl Subtitles {
             }
             let Ok(media) = self.media(media_file_id).await else { continue };
             let Some(lang) = SubLang::parse_key(&language) else { continue };
+            // The file may have been changed on the disk since it was last looked at.
+            if let Err(error) = self.index_media(&media).await {
+                tracing::warn!(file = %media.label(), %error, "subtitles of a media file not indexed");
+                continue;
+            }
+            if !self.is_still(&row).await? {
+                continue;
+            }
             let (profile, _) = self.profile_of(&media).await?;
             let Some(profile) = profile else { continue };
             let movie = media.kind == MediaKind::Movie;
@@ -1363,9 +1379,7 @@ impl Subtitles {
         };
         self.record(media, origin.action, record).await?;
         self.index_media(media).await?;
-        if let Some(found) = &origin.found {
-            self.mark_provider_score(media, &path, found, origin.score).await;
-        }
+        self.mark_provider_score(media, &path, provider.clone(), origin.score).await;
         // Post-processing.
         let pp = &settings.post_processing;
         if pp.enabled
@@ -1389,6 +1403,7 @@ impl Subtitles {
                 title_id: media.title_id,
                 media_file_id: media.file_id,
             };
+            let size = self.size_on_disk(&path).await;
             match output::post_process(fs, &settings, &vars).await {
                 Ok(out) if !out.is_empty() => {
                     tracing::info!(path = %path.display(), "post-processing: {out}")
@@ -1396,17 +1411,19 @@ impl Subtitles {
                 Ok(_) => {}
                 Err(error) => tracing::warn!(path = %path.display(), %error, "post-processing failed"),
             }
+            self.resized(&path, size).await;
         }
         self.after_change(media, Some(&path), &lang.key(), origin.action, &message).await;
         Ok(Saved { path, message })
     }
 
-    /// Records the provider and score of a written subtitle on its row.
+    /// Records the provider and score of a written subtitle on its row; none for one the user
+    /// brought, which may lie where a provider's was.
     async fn mark_provider_score(
         &self,
         media: &SubtitleMedia,
         path: &Path,
-        found: &Found,
+        provider: Option<String>,
         score: Option<i32>,
     ) {
         if let Ok(Some(row)) = file::Entity::find()
@@ -1416,10 +1433,103 @@ impl Subtitles {
             .await
         {
             let mut active: file::ActiveModel = row.into();
-            active.provider = Set(Some(found.provider.clone()));
+            active.provider = Set(provider);
             active.score = Set(score);
             let _ = active.update(self.db().conn()).await;
         }
+    }
+
+    async fn size_on_disk(&self, path: &Path) -> Option<i64> {
+        self.core().fs().metadata(path).await.ok().map(|m| m.len() as i64)
+    }
+
+    /// Notes the size a subtitle file has after Mediarr changed it, so that it still counts as
+    /// the provider's. A file that had another size than its row says was not: its row stays.
+    async fn resized(&self, path: &Path, before: Option<i64>) {
+        let (Some(before), Some(now)) = (before, self.size_on_disk(path).await) else { return };
+        let noted = file::Entity::update_many()
+            .col_expr(file::Column::Size, Expr::value(now))
+            .filter(file::Column::Path.eq(path.display().to_string()))
+            .filter(file::Column::Size.eq(before))
+            .exec(self.db().conn())
+            .await;
+        if let Err(error) = noted {
+            tracing::warn!(path = %path.display(), %error, "the new size of a subtitle was not noted");
+        }
+    }
+
+    /// The newest history record that says whose subtitle lies at a path.
+    async fn newest_record(&self, media_file_id: i64, path: &str) -> Result<Option<history::Model>> {
+        Ok(history::Entity::find()
+            .filter(history::Column::MediaFileId.eq(media_file_id))
+            .filter(history::Column::SubtitlesPath.eq(path))
+            .filter(history::Column::Action.is_not_in(SAME_SUBTITLE))
+            .order_by_desc(history::Column::CreatedAt)
+            .order_by_desc(history::Column::Id)
+            .one(self.db().conn())
+            .await?)
+    }
+
+    /// Takes the subtitle files that history records brought from another program name for the
+    /// subtitles of those records, as that program did. To be called once, with the records
+    /// just written: later a file may have been changed.
+    pub async fn adopt_history(&self, records: &[i64]) -> Result<()> {
+        let mut indexed = HashSet::new();
+        for ids in records.chunks(500) {
+            let rows = history::Entity::find()
+                .filter(history::Column::Id.is_in(ids.iter().copied()))
+                .filter(history::Column::Provider.is_not_null())
+                .all(self.db().conn())
+                .await?;
+            for row in rows {
+                let (Some(id), Some(path)) = (row.media_file_id, row.subtitles_path.as_deref()) else {
+                    continue;
+                };
+                if self.newest_record(id, path).await?.is_none_or(|newest| newest.id != row.id) {
+                    continue;
+                }
+                if indexed.insert(id) {
+                    let Ok(media) = self.media(id).await else { continue };
+                    self.index_media(&media).await?;
+                }
+                file::Entity::update_many()
+                    .col_expr(file::Column::Provider, Expr::value(row.provider.clone()))
+                    .col_expr(file::Column::Score, Expr::value(row.score))
+                    .filter(file::Column::MediaFileId.eq(id))
+                    .filter(file::Column::Path.eq(path))
+                    .filter(file::Column::Provider.is_null())
+                    .exec(self.db().conn())
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the file a history record names is the subtitle of that record: nothing else was
+    /// put there since, by Mediarr or outside it. The files must have been indexed just now.
+    async fn is_still(&self, record: &history::Model) -> Result<bool> {
+        let (Some(media_file_id), Some(path)) = (record.media_file_id, record.subtitles_path.as_deref())
+        else {
+            return Ok(false);
+        };
+        let newest = self.newest_record(media_file_id, path).await?;
+        let Some(newest) = newest else { return Ok(false) };
+        let same = newest.id == record.id
+            || (newest.provider.is_some()
+                && newest.provider == record.provider
+                && newest.subtitle_id == record.subtitle_id);
+        if !same {
+            return Ok(false);
+        }
+        let row = file::Entity::find()
+            .filter(file::Column::MediaFileId.eq(media_file_id))
+            .filter(file::Column::Path.eq(path))
+            .one(self.db().conn())
+            .await?;
+        let size = self.size_on_disk(Path::new(path)).await;
+        Ok(row.is_some_and(|r| {
+            r.provider == newest.provider && r.score == newest.score && Some(r.size) == size
+        }))
     }
 
     /// Writes a history record.
@@ -1671,7 +1781,9 @@ impl Subtitles {
         .unwrap_or(doc.format);
         let text = doc.to_string_as(format);
         let bytes = if settings.utf8_encode { text.into_bytes() } else { encoding::encode(&text, label) };
+        let size = self.size_on_disk(path).await;
         self.core().fs().write_atomic(path, &bytes).await?;
+        self.resized(path, size).await;
         Ok(())
     }
 
