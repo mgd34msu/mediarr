@@ -222,10 +222,18 @@ impl Env {
         for (source, id) in &title.links {
             self.title_var(&format!("{}Id", capitalised(source)), id);
         }
+        if usage.items.is_some() && !usage.by_album() {
+            self.title_var("TitleSlug", &text_of(&title.data, "titleSlug"));
+            self.title_var("Type", &capitalised(&text_of(&title.data, "seriesType")));
+            self.title_var("OriginalCountry", &text_of(&title.data, "originalCountry"));
+        }
         if dates {
-            for (index, name) in usage.date_variables.iter().enumerate() {
-                let value =
-                    if index == 0 { title.release_date.clone().unwrap_or_default() } else { String::new() };
+            for name in usage.date_variables {
+                let value = match *name {
+                    "In_Cinemas_Date" => text_of(&title.data, "inCinemas"),
+                    "Physical_Release_Date" => text_of(&title.data, "physicalRelease"),
+                    _ => title.release_date.clone().unwrap_or_default(),
+                };
                 self.title_var(name, &value);
             }
         }
@@ -238,6 +246,14 @@ impl Env {
         self.put("Release_Title", &release.title);
         self.put("Release_Indexer", release.indexer.as_deref().unwrap_or(""));
         self.put("Release_Size", &release.size.map(|s| s.to_string()).unwrap_or_default());
+        self.release_type(release);
+    }
+
+    /// Known of releases of episodes alone.
+    fn release_type(&mut self, release: &ReleaseInfo) {
+        if let Some(name) = &release.release_type {
+            self.put("Release_ReleaseType", &capitalised(name));
+        }
     }
 
     /// The items a release or file holds: `sonarr_release_episodecount`,
@@ -266,8 +282,17 @@ impl Env {
         self.put(&format!("{group}_{}Number", names.parent_env), &parent);
         self.put(&key("Numbers"), &joined(&|i| i.number.map(|n| n.to_string()).unwrap_or_default()));
         self.put(&key("AirDates"), &joined(&|i| i.date.clone().unwrap_or_default()));
-        self.put(&key("AirDatesUtc"), &joined(&|i| i.date.clone().unwrap_or_default()));
-        self.put(&key("Titles"), &items.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join("|"));
+        self.put(&key("AirDatesUtc"), &joined(&|i| text_of(&i.data, "airDateUtc")));
+        self.put(&key("Titles"), &joined_by(items, "|", |i| i.name.clone()));
+        self.put(&key("Overviews"), &joined_by(items, "|", |i| text_of(&i.data, "overview")));
+        self.put(&format!("{group}_FinaleTypes"), &joined_by(items, "|", |i| text_of(&i.data, "finaleType")));
+        if group == "Release" {
+            let absolute = |i: &ItemInfo| i.data["absoluteNumber"].as_i64().map(|n| n.to_string());
+            self.put(
+                &format!("{group}_Absolute{item}Numbers"),
+                &joined(&|i| absolute(i).unwrap_or_default()),
+            );
+        }
     }
 
     /// The albums, under the names Lidarr gives them: of a release, or of the files.
@@ -349,6 +374,10 @@ fn variables(ctx: &Ctx, announcement: &Announcement, usages: &[NotificationUse])
             env.put("Release_Quality", release.quality.as_deref().unwrap_or(""));
             env.put("Release_QualityVersion", &release.quality_version.to_string());
             env.put("IndexerFlags", &release.indexer_flags.join(", "));
+            if usage.items.is_some() {
+                env.put("Release_IndexerFlags", &release.indexer_flags.join(", "));
+            }
+            env.release_type(release);
             env.client(Some(release));
             env.put("Release_CustomFormat", &release.custom_formats.join("|"));
             env.put("Release_CustomFormatScore", &release.custom_format_score.to_string());
@@ -752,7 +781,11 @@ fn item_list(title: &TitleInfo, items: &[ItemInfo]) -> Value {
                 "episodeNumber": i.number,
                 "seasonNumber": i.parent_number,
                 "title": i.name,
+                "overview": text_of(&i.data, "overview"),
                 "airDate": i.date,
+                "airDateUtc": i.data["airDateUtc"],
+                "finaleType": i.data["finaleType"],
+                "tvdbId": i.data["tvdbId"].as_i64().unwrap_or(0),
                 "seriesId": title.id,
             })
         })
@@ -906,7 +939,16 @@ fn grab_release(release: &ReleaseInfo) -> Value {
 fn grabbed_release(release: Option<&ReleaseInfo>) -> Value {
     match release {
         Some(r) => {
-            json!({ "releaseTitle": r.title, "indexer": r.indexer, "size": r.size.unwrap_or(0), "indexerFlags": r.indexer_flags })
+            let mut value = json!({
+                "releaseTitle": r.title,
+                "indexer": r.indexer,
+                "size": r.size.unwrap_or(0),
+                "indexerFlags": r.indexer_flags,
+            });
+            if let Some(name) = &r.release_type {
+                value["releaseType"] = name.clone().into();
+            }
+            value
         }
         None => json!({ "releaseTitle": null, "indexer": null, "size": 0, "indexerFlags": [] }),
     }
