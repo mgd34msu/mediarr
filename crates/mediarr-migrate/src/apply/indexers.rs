@@ -11,7 +11,10 @@ use std::sync::Arc;
 use mediarr_core::{Error, Result};
 use mediarr_indexers::service::{
     AppProfileInput, FieldValue, IndexerInput, IndexerResource, IndexerSchema, Indexers, ProxyInput,
+    REQUIRED_FLAGS,
 };
+use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::indexer_flags;
 use serde_json::{Map, Value};
 
 use super::basics::{real, tags_of};
@@ -51,6 +54,92 @@ fn flatten(settings: &Map<String, Value>) -> Map<String, Value> {
             continue;
         }
         walk(k, value, &mut out);
+    }
+    out
+}
+
+/// The names Sonarr, Radarr, Lidarr and Prowlarr give settings that Mediarr calls otherwise.
+const RENAMED: &[(&str, &str)] = &[
+    ("seedCriteria.seedRatio", "seedRatio"),
+    ("seedCriteria.seedTime", "seedTime"),
+    ("seedCriteria.seasonPackSeedTime", "packSeedTime"),
+    ("seedCriteria.discographySeedTime", "packSeedTime"),
+    ("torrentBaseSettings.appMinimumSeeders", "minimumSeeders"),
+    ("torrentBaseSettings.seedRatio", "seedRatio"),
+    ("torrentBaseSettings.seedTime", "seedTime"),
+    ("torrentBaseSettings.packSeedTime", "packSeedTime"),
+    ("torrentBaseSettings.preferMagnetUrl", "preferMagnetUrl"),
+    ("baseSettings.queryLimit", "queryLimit"),
+    ("baseSettings.grabLimit", "grabLimit"),
+    ("baseSettings.limitsUnit", "limitsUnit"),
+];
+
+/// The setting holding the categories an application of this kind searches.
+fn categories_of(app: SourceApp) -> Option<&'static str> {
+    match app {
+        SourceApp::Radarr => Some("movieCategories"),
+        SourceApp::Sonarr => Some("tvCategories"),
+        SourceApp::Lidarr => Some("musicCategories"),
+        _ => None,
+    }
+}
+
+/// Radarr and Sonarr number the flags an indexer is required to give, each its own way;
+/// Mediarr's indexer serves every media type and names them.
+fn flag_names(app: SourceApp, flags: &[Value]) -> Vec<Value> {
+    let kind = match app {
+        SourceApp::Radarr => ReleaseKind::Movie,
+        SourceApp::Sonarr => ReleaseKind::Episode,
+        _ => ReleaseKind::Music,
+    };
+    let known = indexer_flags(kind);
+    flags
+        .iter()
+        .map(|flag| {
+            let name = v::as_i64(flag)
+                .and_then(|n| known.iter().find(|(bit, _)| i64::from(*bit) == n))
+                .map(|(_, name)| name.strip_prefix("G_").unwrap_or(name));
+            match name {
+                Some(name) => Value::from(
+                    REQUIRED_FLAGS
+                        .iter()
+                        .find(|(value, _)| value.eq_ignore_ascii_case(name))
+                        .map_or(name, |(value, _)| *value),
+                ),
+                None => flag.clone(),
+            }
+        })
+        .collect()
+}
+
+/// The settings of an indexer at an install of `app`, under the names and with the values
+/// Mediarr uses.
+fn translated(app: SourceApp, mut settings: Map<String, Value>) -> Map<String, Value> {
+    // A season pack's own seed goals count only where Sonarr is set to use them.
+    if let Some(goal) = settings.remove("seedCriteria.seasonPackSeedGoal")
+        && v::as_i64(&goal) == Some(0)
+    {
+        settings.remove("seedCriteria.seasonPackSeedTime");
+        settings.remove("seedCriteria.seasonPackSeedRatio");
+    }
+    let mut out = Map::new();
+    for (name, mut value) in settings {
+        let renamed = match categories_of(app) {
+            Some(field) if name == "categories" => Some(field),
+            _ => RENAMED.iter().find(|(from, _)| name.eq_ignore_ascii_case(from)).map(|(_, to)| *to),
+        };
+        let name = renamed.map_or(name, str::to_string);
+        if name == "limitsUnit"
+            && let Some(n) = v::as_i64(&value)
+        {
+            value = Value::from(if n == 1 { "hour" } else { "day" });
+        }
+        if name == "requiredFlags"
+            && let Value::Array(flags) = &value
+        {
+            value = Value::Array(flag_names(app, flags));
+        }
+        out.insert(name, value);
     }
     out
 }
@@ -296,7 +385,10 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
         let raw_settings = v::settings_of(record);
-        let settings = flatten(&raw_settings);
+        let settings = match src.app {
+            Some(app) => translated(app, flatten(&raw_settings)),
+            None => flatten(&raw_settings),
+        };
         let url = base_url(&settings);
         if !is_prowlarr && prowlarr.present() {
             let synced_from_prowlarr = name.ends_with("(Prowlarr)")
