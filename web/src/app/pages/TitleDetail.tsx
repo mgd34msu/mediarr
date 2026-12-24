@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { type FormEvent, useId, useMemo, useState } from "react";
 import { QueryView } from "@/app/QueryView";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { rootFoldersQuery, tagsQuery, titleQuery } from "@/lib/queries";
 import type { MediaFile, MediaHistoryRecord, ScanResult, Title } from "@/lib/api-types";
 import { formatBytes, formatDateTime } from "@/lib/format";
@@ -329,9 +330,11 @@ function VersionForm({
   );
 }
 
-/** The name of the quality profile a version is held to. */
+/** The name of the quality profile a version is held to, for those who may read the profiles. */
 function VersionProfile({ version, mediaType }: { version: Version; mediaType: string }) {
-  const profiles = useQuery(qualityProfilesQuery(mediaType));
+  const allowed = useCan()("MANAGE_SETTINGS");
+  const profiles = useQuery({ ...qualityProfilesQuery(mediaType), enabled: allowed });
+  if (!allowed) return null;
   return (
     <QueryView
       query={profiles}
