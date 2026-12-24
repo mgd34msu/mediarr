@@ -8,6 +8,7 @@ import { useAction } from "@/lib/useAction";
 import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch } from "@/ui/form";
+import { useToast } from "@/ui/toast";
 import { qualityProfilesQuery } from "../settings/profiles/common";
 import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";
@@ -31,10 +32,14 @@ function KeepOrSet({ field, value, onChange }: { field: SettingField; value: str
   );
 }
 
-/** Whether the server is moving files to another root folder, or is about to. */
-async function filesAreMoving(): Promise<boolean> {
-  const commands = await apiGet<Command[]>("/command").catch(() => []);
-  return commands.some((command) => command.name.startsWith("BulkMove") && (command.status === "queued" || command.status === "started"));
+/** The commands that move the files of titles to another root folder, the newest first. */
+async function bulkMoves(): Promise<Command[]> {
+  const commands = await apiGet<Command[]>("/command");
+  return commands.filter((command) => command.name.startsWith("BulkMove")).sort((a, b) => b.id - a.id);
+}
+
+function isUnderWay(command: Command): boolean {
+  return command.status === "queued" || command.status === "started";
 }
 
 /** What a chosen value of a setting is sent as. */
@@ -89,8 +94,14 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
     // One of the titles is gone, and as long as it is chosen none of them can be changed.
     if (error instanceof ApiError && error.status === 404) finish();
   };
+  const toast = useToast();
   const save = useAction(
     async () => {
+      // Files may take hours to move, so the server may do that after its answer, in a command.
+      // One that had ended before is not that command. One under way may be: the same move is not
+      // queued twice.
+      const moves = root !== KEEP && moveFiles;
+      const before = moves ? (await bulkMoves()).filter((command) => !isUnderWay(command)).map((command) => command.id) : [];
       const changed = await apiPut<Title[]>(`/${type.api}/editor`, {
         titleIds: ids,
         ...(metadataProfile === KEEP ? {} : { metadataProfileId: Number(metadataProfile) }),
@@ -104,21 +115,32 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
       });
       // Which albums the library keeps follows the profile when the artists are read again.
       if (metadataProfile !== KEEP) await apiPost("/command", { name: "BulkRefreshArtist", body: { artistIds: ids } });
-      // Files may take hours to move, so the server may do that after its answer.
-      return { count: changed.length, moving: root !== KEEP && moveFiles && (await filesAreMoving()) };
+      const after = moves ? await bulkMoves().catch(() => []) : [];
+      let move = after.find((command) => !before.includes(command.id));
+      if (move && isUnderWay(move)) {
+        // A move that cannot be done, as to a folder that cannot be written, fails within a moment.
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        move = await apiGet<Command>(`/command/${move.id}`).catch(() => move);
+      }
+      return { count: changed.length, move };
     },
     {
       refresh: ["title", "mediaFile", "command"],
-      done: ({ count, moving }) =>
-        moving
+      done: ({ count, move }) => {
+        if (move?.status === "failed") return undefined;
+        return move && isUnderWay(move)
           ? tn("{count} {titleLabel} was changed. Its files are being moved; System, Queue shows how far that is.", "{length} {plural} were changed. Their files are being moved; System, Queue shows how far that is.", count, {
               length: count,
               titleLabel: singular,
               plural,
             })
-          : tn("{count} {titleLabel} was changed", "{length} {plural} were changed", count, { length: count, titleLabel: singular, plural }),
+          : tn("{count} {titleLabel} was changed", "{length} {plural} were changed", count, { length: count, titleLabel: singular, plural });
+      },
       failed: one ? t("The {titleLabel} was not changed.", { titleLabel: singular }) : t("Not all of the {plural} were changed.", { plural }),
-      onDone: finish,
+      onDone: ({ move }) => {
+        if (move?.status !== "failed") finish();
+        else toast.show("danger", [t("Not all files were moved to the new root folder; any other change was saved."), move.message].filter(Boolean).join(" "));
+      },
     },
   );
   const remove = useAction(() => apiDelete(`/${type.api}/editor`, { titleIds: ids, deleteFiles, addImportExclusion: exclude }), {

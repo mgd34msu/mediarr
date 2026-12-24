@@ -1656,6 +1656,7 @@
   "None: no subtitles are wanted": "None: no subtitles are wanted",
   "Normal": "Normal",
   "Not": "Not",
+  "Not all files were moved to the new root folder; any other change was saved.": "Not all files were moved to the new root folder; any other change was saved.",
   "Not all of the folders were imported.": "Not all of the folders were imported.",
   "Not all of the {plural} were changed.": "Not all of the {plural} were changed.",
   "Not all of the {plural} were removed.": "Not all of the {plural} were removed.",
