@@ -579,6 +579,8 @@ function KindPicker({ kinds, onPick, onClose }: { kinds: ImportListKindResource[
 
 function ListRow({ list, onEdit, onRemove, onSync }: { list: ImportListResource; onEdit: () => void; onRemove: () => void; onSync: () => void }) {
   const failing = list.health.disabledTill !== null && new Date(list.health.disabledTill) > new Date();
+  // Why not every title on the list is known, from a server that tells it.
+  const { incomplete }: ImportListResource["health"] & { incomplete?: string | null } = list.health;
   return (
     <li className="flex items-start justify-between gap-3 px-4 py-3" data-testid="import-list">
       <div className="min-w-0 flex-1">
@@ -590,7 +592,13 @@ function ListRow({ list, onEdit, onRemove, onSync }: { list: ImportListResource;
           {failing ? <Badge tone="danger">{t("Left alone after failures")}</Badge> : null}
           {list.health.lastSync ? <span>{t("Read {value}", { value: new Date(list.health.lastSync).toLocaleString(locale()) })}</span> : <span>{t("Not read yet")}</span>}
         </p>
-        {list.health.lastError ? <p className="mt-1 text-sm wrap-anywhere text-danger">{list.health.lastError}</p> : null}
+        {list.health.lastError ? (
+          <p className="mt-1 text-sm wrap-anywhere text-danger">{list.health.lastError}</p>
+        ) : incomplete ? (
+          <p className="mt-1 text-sm wrap-anywhere text-warn">
+            {t("Not everything on this list is known: {reason}. Until it is, titles of the library that are on no list are left as they are.", { reason: incomplete })}
+          </p>
+        ) : null}
       </div>
       <div className="flex shrink-0 gap-1">
         <IconButton icon="refresh" label={t("Read {name} now", { name: list.name })} onClick={onSync} />

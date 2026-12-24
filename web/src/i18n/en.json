@@ -1658,6 +1658,7 @@
   "Not available": "Not available",
   "Not every install answered": "Not every install answered",
   "Not every subtitle was uploaded.": "Not every subtitle was uploaded.",
+  "Not everything on this list is known: {reason}. Until it is, titles of the library that are on no list are left as they are.": "Not everything on this list is known: {reason}. Until it is, titles of the library that are on no list are left as they are.",
   "Not filled yet": "Not filled yet",
   "Not finished yet": "Not finished yet",
   "Not found": "Not found",
