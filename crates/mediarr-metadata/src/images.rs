@@ -75,8 +75,11 @@ pub(crate) const SILENCE: Duration = Duration::from_secs(10);
 /// How many pictures have to fail, with no answer in between, before no page waits for their
 /// hosts. A provider spreads its pictures over many servers, so one that fails says little.
 const FAILURES_IN_A_ROW: usize = 3;
-/// The most pictures fetched for pages at once from hosts that no page waits for.
+/// The most pictures fetched for pages at once from hosts that no page waits for, without those
+/// whose host has gone silent.
 const MOST_AT_ONCE: usize = 20;
+/// The most of them with those whose host has gone silent.
+const MOST_ON_THEIR_WAY: usize = 100;
 /// The file name extensions a resized copy can have.
 const COPIES: [&str; 2] = ["jpg", "png"];
 
@@ -104,6 +107,19 @@ type Outcome = watch::Receiver<Option<Result<()>>>;
 struct Carried {
     provider: &'static str,
     outcome: Outcome,
+    /// When its host was asked for it, or last sent a part of it. None while nothing is expected
+    /// of the host: before it is asked, and once the picture is here.
+    last_sign: Option<Instant>,
+}
+
+impl Carried {
+    /// Whether its host has gone silent: nothing came for as long as a page waits before it asks
+    /// again. The address does not say which of a provider's servers a picture comes from, so
+    /// pictures of one that is down would otherwise keep those of the others out until they are
+    /// given up.
+    fn is_silent(&self) -> bool {
+        self.last_sign.is_some_and(|sign| sign.elapsed() >= ON_ITS_WAY)
+    }
 }
 
 /// How long to go easy on the picture hosts of a provider. Any answer of theirs ends it.
@@ -160,6 +176,13 @@ impl Fetching {
 
     fn host(&self, provider: &'static str) -> Host {
         self.hosts.lock().unwrap_or_else(|e| e.into_inner()).get(provider).copied().unwrap_or_default()
+    }
+
+    /// Notes the last sign of the host of the picture at `url`, see [`Carried::last_sign`].
+    fn note_sign(&self, url: &str, sign: Option<Instant>) {
+        if let Some(one) = self.carried.lock().unwrap_or_else(|e| e.into_inner()).get_mut(url) {
+            one.last_sign = sign;
+        }
     }
 
     fn note_answer(&self, provider: &'static str) {
@@ -424,12 +447,14 @@ impl Gateway {
         if let Some(rest) = self.fetching.rest_of(key) {
             return Err(not_yet(runtime, rest));
         }
-        let from_here = carried.values().filter(|one| one.provider == runtime.id()).count();
-        if host.is_slow() && from_here >= MOST_AT_ONCE {
+        let from_here = || carried.values().filter(|one| one.provider == runtime.id());
+        let coming = from_here().filter(|one| !one.is_silent()).count();
+        if host.is_slow() && (coming >= MOST_AT_ONCE || from_here().count() >= MOST_ON_THEIR_WAY) {
             return Err(not_yet(runtime, ON_ITS_WAY));
         }
         let (done, outcome) = watch::channel(None);
-        carried.insert(key.to_string(), Carried { provider: runtime.id(), outcome: outcome.clone() });
+        let one = Carried { provider: runtime.id(), outcome: outcome.clone(), last_sign: None };
+        carried.insert(key.to_string(), one);
         let (gateway, url) = (self.clone(), key.to_string());
         tokio::spawn(async move {
             let came = gateway.image(&url, height).await.map(drop);
@@ -541,6 +566,7 @@ impl Gateway {
         for (header, value) in &headers {
             request = request.header(header, value).map_err(|error| unexpected(error.to_string()))?;
         }
+        self.fetching.note_sign(key, Some(Instant::now()));
         let mut response = self.shared.http.execute(request).await.map_err(|error| {
             // A refusal of our own says nothing about the host.
             if !error.is_refused() {
@@ -548,6 +574,7 @@ impl Gateway {
             }
             Error::Unreachable { provider: name.clone(), detail: runtime.redact(&error.to_string()) }
         })?;
+        self.fetching.note_sign(key, Some(Instant::now()));
         self.fetching.note_answer(runtime.id());
         let status = response.status();
         let header = |name: &str| {
@@ -584,7 +611,10 @@ impl Gateway {
                 Ok(Some(chunk)) if bytes.len() + chunk.len() > LARGEST => {
                     return Err(unexpected("the picture is larger than any picture should be".into()));
                 }
-                Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+                Ok(Some(chunk)) => {
+                    self.fetching.note_sign(key, Some(Instant::now()));
+                    bytes.extend_from_slice(&chunk);
+                }
                 Ok(None) => break,
                 Err(error) => {
                     return Err(Error::Unreachable {
@@ -594,6 +624,7 @@ impl Gateway {
                 }
             }
         }
+        self.fetching.note_sign(key, None);
         let extension = match image::guess_format(&bytes) {
             Ok(ImageFormat::Jpeg) => "jpg",
             Ok(ImageFormat::Png) => "png",
