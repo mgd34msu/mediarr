@@ -336,6 +336,20 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Percent-encodes proxy credentials for a URL's userinfo, so a name or password that holds
+/// `@`, `:`, `/` or other characters cannot break the proxy URL apart.
+fn encode_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 #[cfg(unix)]
 async fn make_runnable(fs: &Fs, path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -675,6 +689,79 @@ impl Updater {
         ))
     }
 
+    /// The proxy variables the update programs (git, bun, cargo) are given when the general
+    /// proxy is on, so a machine that reaches the internet only through it can still fetch and
+    /// build. The credentials go in the URL, SOCKS as `socks5h://`/`socks4a://` so that name
+    /// lookup goes through the proxy too, and `NO_PROXY` carries the bypass list (and localhost
+    /// and the private networks when the proxy bypasses local addresses). Empty when no proxy
+    /// is set.
+    fn proxy_env(&self) -> Vec<(&'static str, String)> {
+        use mediarr_http::ProxyKind;
+        let proxy: mediarr_core::proxy::ProxySettings = self.core.settings().get();
+        let host = proxy.hostname.trim();
+        if !proxy.enabled || host.is_empty() || proxy.port == 0 {
+            return Vec::new();
+        }
+        let scheme = match proxy.kind {
+            ProxyKind::Http if proxy.use_ssl => "https",
+            ProxyKind::Http => "http",
+            ProxyKind::Socks4 => "socks4a",
+            ProxyKind::Socks5 => "socks5h",
+        };
+        let host =
+            if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() };
+        let user = proxy.username.trim();
+        let auth = if user.is_empty() {
+            String::new()
+        } else if proxy.password.is_empty() {
+            format!("{}@", encode_userinfo(user))
+        } else {
+            format!("{}:{}@", encode_userinfo(user), encode_userinfo(&proxy.password))
+        };
+        let url = format!("{scheme}://{auth}{host}:{}", proxy.port);
+        let mut no_proxy: Vec<String> = proxy
+            .bypass_filter
+            .split([',', ';'])
+            .map(|s| s.trim().trim_start_matches('*').to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if proxy.bypass_local_addresses {
+            no_proxy.extend(
+                [
+                    "localhost",
+                    "127.0.0.0/8",
+                    "::1",
+                    "10.0.0.0/8",
+                    "172.16.0.0/12",
+                    "192.168.0.0/16",
+                    "169.254.0.0/16",
+                    "fc00::/7",
+                    "fe80::/10",
+                ]
+                .map(str::to_string),
+            );
+        }
+        let no_proxy = no_proxy.join(",");
+        vec![
+            ("HTTPS_PROXY", url.clone()),
+            ("HTTP_PROXY", url.clone()),
+            ("https_proxy", url.clone()),
+            ("http_proxy", url.clone()),
+            ("ALL_PROXY", url.clone()),
+            ("all_proxy", url),
+            ("NO_PROXY", no_proxy.clone()),
+            ("no_proxy", no_proxy),
+        ]
+    }
+
+    /// Adds [`Updater::proxy_env`] to a program's environment.
+    fn with_proxy(&self, mut spec: Program) -> Program {
+        for (name, value) in self.proxy_env() {
+            spec = spec.env(name, value);
+        }
+        spec
+    }
+
     /// Runs one step, showing what it prints as it goes.
     async fn step(
         &self,
@@ -686,7 +773,10 @@ impl Updater {
         self.say(format!("» {title}"));
         ctx.progress(title.to_string()).await;
         let (sender, mut lines) = tokio::sync::mpsc::unbounded_channel();
-        let run = self.fs().run_program_lines(program, spec, sender);
+        // The build steps (git, bun, cargo) reach the network, so they go through the general
+        // proxy when one is set; on a machine that only the proxy can leave, a direct clone or
+        // fetch would otherwise fail.
+        let run = self.fs().run_program_lines(program, self.with_proxy(spec), sender);
         tokio::pin!(run);
         loop {
             tokio::select! {
