@@ -196,7 +196,10 @@ const ALSO: Record<string, string[]> = {
   issue: ["discover"],
   // What a media file has decides what it misses; what is done is recorded.
   subtitle: ["subtitleWanted", "subtitleHistory"],
-  mediaFile: ["subtitle", "subtitleWanted"],
+  // Wanted, the calendar and the library say what is on disk; deleting a file announces no title.
+  mediaFile: ["title", "subtitle", "subtitleWanted"],
+  logFile: ["log"],
+  mediaStatusMark: ["discover"],
   subtitleProfile: ["subtitle", "subtitleWanted"],
   subtitleHistory: ["subtitle"],
   subtitleBlacklist: ["subtitleHistory"],
