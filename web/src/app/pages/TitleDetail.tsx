@@ -25,6 +25,7 @@ import { PageHeader } from "@/ui/PageHeader";
 import { defaultsOf, VersionFieldInput } from "./AddToLibrary";
 import { AreaUnknown, useArea } from "./Library";
 import { NotFound } from "./NotFound";
+import { isOut, releaseOf } from "./releaseDay";
 import { ReleaseSearch } from "./ReleaseSearch";
 import { qualityProfilesQuery } from "./settings/profiles/common";
 import { TitleSubtitles } from "./subtitles/TitleSubtitles";
@@ -479,12 +480,12 @@ function itemLabel(item: Item, type: MediaTypeDescriptor): string {
   return kind?.numbered && item.number !== null ? `${kind.label} ${item.number}` : (kind?.label ?? item.kind);
 }
 
-/** Whether the day an item's data dates it by has come, or it has none. */
+/** Whether an item is out, by the rule of the calendar, or has no day it comes out on. */
 function hasCome(item: Item, type: MediaTypeDescriptor): boolean {
   const kind = type.itemKinds.find((candidate) => candidate.id === item.kind);
   const dateField = kind?.fields.find((field) => field.kind === "date");
   const day = dateField ? itemText(item, dateField.key) : undefined;
-  return day === undefined || new Date(day).getTime() <= Date.now();
+  return day === undefined || isOut(releaseOf(day, itemText(item, "airDateUtc")));
 }
 
 function ItemRow({
