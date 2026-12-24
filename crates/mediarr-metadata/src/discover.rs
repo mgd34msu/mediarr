@@ -69,6 +69,9 @@ pub struct DiscoverQuery {
     pub language: Option<String>,
     /// ISO 3166-1 code of the country release dates are counted in.
     pub region: Option<String>,
+    /// ISO 639-1 codes of the languages titles were first made in, separated by `|`; None for
+    /// all. It holds for the lists a provider can limit so.
+    pub original_language: Option<String>,
 }
 
 /// One entry of a discovery list.
@@ -228,6 +231,6 @@ pub struct CollectionDetail {
 
 impl DiscoverQuery {
     pub fn new(kind: Option<DiscoverMedia>, list: DiscoverList, page: u32) -> Self {
-        Self { kind, list, page: page.max(1), language: None, region: None }
+        Self { kind, list, page: page.max(1), language: None, region: None, original_language: None }
     }
 }

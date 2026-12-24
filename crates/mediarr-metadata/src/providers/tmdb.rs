@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use mediarr_http::StatusCode;
 use serde_json::Value;
 
 use super::{day, each, float, int, names, number_id, small, text, year_of};
@@ -21,13 +22,13 @@ use crate::model::{
 };
 use crate::needs::Kind;
 use crate::provider::{
-    Credential, Credits, CrossReferences, Host, Info, Lookup, MovieDetails, Provider, Query, Search,
+    Credential, Credits, CrossReferences, Host, Info, Lookup, MovieDetails, Provider, Query, Refusal, Search,
     SeriesDetails,
 };
 
 pub(crate) const API: &str = "https://api.themoviedb.org/3";
 const PICTURES: &str = "https://image.tmdb.org/t/p/original";
-const ID: &str = "tmdb";
+pub(crate) const ID: &str = "tmdb";
 const LANGUAGE: &str = "en-US";
 
 static INFO: Info = Info {
@@ -67,7 +68,9 @@ fn pictures(value: &Value, poster: Option<String>, backdrop: Option<String>) -> 
         [("posters", ImageKind::Poster), ("backdrops", ImageKind::Fanart), ("logos", ImageKind::Logo)]
     {
         for entry in each(&value["images"], list) {
-            let Some(mut image) = picture(kind, text(entry, "file_path")) else { continue };
+            // Some logos are drawings in SVG, which is not a picture that can be stored here.
+            let path = text(entry, "file_path").filter(|path| !path.ends_with(".svg"));
+            let Some(mut image) = picture(kind, path) else { continue };
             if out.iter().any(|known| known.url == image.url) {
                 continue;
             }
@@ -127,6 +130,7 @@ fn translations(value: &Value, title: &str) -> Vec<Translation> {
             let (name, overview) = (text(&entry["data"], title), text(&entry["data"], "overview"));
             (name.is_some() || overview.is_some()).then(|| Translation {
                 language: text(entry, "iso_639_1").unwrap_or_default(),
+                region: text(entry, "iso_3166_1"),
                 title: name,
                 overview,
             })
@@ -419,6 +423,22 @@ impl Provider for Tmdb {
             ask.secret_header("authorization", &format!("Bearer {key}"))
         } else {
             ask.secret_query("api_key", &key)
+        })
+    }
+
+    /// TMDB answers 401 for a key it does not know and also for what a good key may not see,
+    /// such as somebody's private list; its own code tells them apart.
+    fn refusal(&self, status: StatusCode, body: &str) -> Option<Refusal> {
+        if status != StatusCode::UNAUTHORIZED {
+            return None;
+        }
+        let answer: Value = serde_json::from_str(body).ok()?;
+        Some(match int(&answer, "status_code")? {
+            // Invalid API key, suspended API key, authentication failed, invalid token.
+            7 | 10 | 14 | 35 => Refusal::Key,
+            code => Refusal::Question(
+                text(&answer, "status_message").unwrap_or_else(|| format!("it refused with its code {code}")),
+            ),
         })
     }
 

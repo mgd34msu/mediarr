@@ -10,16 +10,26 @@
 //! Like Sonarr's media covers, a picture can be had at a smaller height: 500 or 250 pixels
 //! (the sizes of posters and headshots), 360 or 180 (fanart and screenshots), 70 or 35
 //! (banners). The copy keeps the proportions, is made the first time it is asked for and is
-//! stored beside the original, as JPEG of quality 92, or as PNG when the picture has
-//! transparency. A picture is never made larger than it is.
+//! stored as JPEG of quality 92, or as PNG when the picture has transparency. A picture is
+//! never made larger than it is.
+//!
+//! What a provider sends is many times the size of such a copy, and a library shows its
+//! posters as copies only. So the original is stored only when somebody asked for the
+//! picture at its own size, or when it is no higher than [`KEPT`]. Of every other picture a
+//! copy of that height is stored in its place, which all smaller copies are made from.
 //!
 //! A stored picture is asked for again after thirty days, with its validators. When its
-//! host cannot be reached, the stored one is served.
+//! host cannot be reached, the stored one is served. When the pictures need more room than
+//! the user allows, the originals of pictures that are shown as copies go first, then whole
+//! pictures, the least recently used first.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use image::ImageFormat;
 use mediarr_db::sea_orm::sea_query::{Expr, Func, OnConflict};
@@ -28,21 +38,76 @@ use mediarr_db::sea_orm::{
 };
 use mediarr_http::{Request, StatusCode, Url};
 
+use crate::cache::Class;
 use crate::entity::image as image_row;
 use crate::error::{Error, Result};
-use crate::fetch::{Mode, Runtime};
+use crate::fetch::{Runtime, retry_after};
 use crate::gateway::Gateway;
+use crate::pending::Pending;
 use crate::settings::MetadataSettings;
 
 /// The heights a picture can be had at, besides its own.
 pub const HEIGHTS: [u32; 6] = [35, 70, 180, 250, 360, 500];
+/// The height of the copy that is stored in place of an original.
+const KEPT: u32 = 500;
 /// How long a stored picture is served without asking its host again.
 const LIFETIME: Duration = Duration::from_secs(30 * 24 * 3600);
+/// A picture somebody asked for in this time is in use.
+const IN_USE: chrono::TimeDelta = chrono::TimeDelta::days(7);
 /// The largest picture that is fetched.
 const LARGEST: usize = 32 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest a picture host that asks for quiet is left alone.
+const LONGEST_REST: Duration = Duration::from_secs(3600);
 /// The file name extensions a resized copy can have.
 const COPIES: [&str; 2] = ["jpg", "png"];
+
+/// What is going on with pictures and their files.
+#[derive(Debug, Default)]
+pub(crate) struct Fetching {
+    /// The pictures on their way from their hosts.
+    asked: Pending<Result<image_row::Model>>,
+    /// Addresses whose host has no picture, and until when that is believed.
+    absent: Mutex<HashMap<String, Instant>>,
+    /// The pictures whose files somebody reads or changes, or waits to.
+    turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+}
+
+impl Fetching {
+    /// The turn to read or change the stored files of the picture at `url`, until dropped: a
+    /// file must not go away between being found and being read.
+    async fn turn(&self, url: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+            turns.retain(|_, turn| turn.strong_count() > 0);
+            match turns.get(url).and_then(Weak::upgrade) {
+                Some(turn) => turn,
+                None => {
+                    let turn = Arc::new(tokio::sync::Mutex::new(()));
+                    turns.insert(url.to_string(), Arc::downgrade(&turn));
+                    turn
+                }
+            }
+        };
+        turn.lock_owned().await
+    }
+
+    fn is_absent(&self, url: &str) -> bool {
+        let absent = self.absent.lock().unwrap_or_else(|e| e.into_inner());
+        absent.get(url).is_some_and(|until| *until > Instant::now())
+    }
+
+    fn note_absent(&self, url: &str) {
+        let mut absent = self.absent.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        absent.retain(|_, until| *until > now);
+        absent.insert(url.to_string(), now + Class::Artwork.lifetime_of_absence());
+    }
+
+    fn forget_absences(&self) {
+        self.absent.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
 
 /// A picture ready to be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,11 +126,33 @@ fn content_type(extension: &str) -> &'static str {
     }
 }
 
-/// A copy of a picture at `height`, with the extension of the format it was written in.
-fn resized(original: &[u8], height: u32) -> std::result::Result<(Vec<u8>, &'static str), String> {
-    let picture = image::load_from_memory(original).map_err(|error| error.to_string())?;
-    let width = (u64::from(picture.width()) * u64::from(height) / u64::from(picture.height().max(1))).max(1);
-    let small = picture.resize_exact(width as u32, height, image::imageops::FilterType::Lanczos3);
+/// A copy of a picture that is smaller than the picture.
+struct Smaller {
+    height: u32,
+    bytes: Vec<u8>,
+    /// Of the format it was written in.
+    extension: &'static str,
+}
+
+/// Copies of a picture at `heights`, the largest first, each made from the one before it.
+async fn smaller(picture: Bytes, heights: Vec<u32>) -> std::result::Result<Vec<Smaller>, String> {
+    let work = move || {
+        let mut picture = image::load_from_memory(&picture).map_err(|error| error.to_string())?;
+        let mut copies = Vec::new();
+        for height in heights {
+            let width =
+                (u64::from(picture.width()) * u64::from(height) / u64::from(picture.height().max(1))).max(1);
+            picture = picture.resize_exact(width as u32, height, image::imageops::FilterType::Lanczos3);
+            let (bytes, extension) = written(&picture)?;
+            copies.push(Smaller { height, bytes, extension });
+        }
+        Ok(copies)
+    };
+    tokio::task::spawn_blocking(work).await.map_err(|error| error.to_string())?
+}
+
+/// A picture as a file, with the extension of the format it was written in.
+fn written(small: &image::DynamicImage) -> std::result::Result<(Vec<u8>, &'static str), String> {
     let mut out = Vec::new();
     if small.color().has_alpha() {
         small.write_to(&mut Cursor::new(&mut out), ImageFormat::Png).map_err(|error| error.to_string())?;
@@ -75,6 +162,20 @@ fn resized(original: &[u8], height: u32) -> std::result::Result<(Vec<u8>, &'stat
         small.to_rgb8().write_with_encoder(encoder).map_err(|error| error.to_string())?;
         Ok((out, "jpg"))
     }
+}
+
+/// The stored file of a picture.
+struct Stored {
+    file: PathBuf,
+    extension: &'static str,
+    /// It is the size that was asked for, and not what that size is made from.
+    exact: bool,
+}
+
+/// The height a picture is made smaller to when `height` is asked for: none when the picture is
+/// no higher than that.
+fn below(row: &image_row::Model, height: Option<u32>) -> Option<u32> {
+    height.filter(|height| i64::from(*height) < i64::from(row.height))
 }
 
 fn later(from: DateTime<Utc>, by: Duration) -> DateTime<Utc> {
@@ -94,10 +195,38 @@ impl Gateway {
         self.image_folder(row).join(format!("{}-{height}.{extension}", row.id))
     }
 
+    /// The copy of a picture at one height, when it is stored.
+    async fn stored_copy(&self, row: &image_row::Model, height: u32) -> Option<Stored> {
+        for extension in COPIES {
+            let file = self.copy_file(row, height, extension);
+            if self.fs.exists(&file).await {
+                return Some(Stored { file, extension, exact: true });
+            }
+        }
+        None
+    }
+
+    /// The stored file a picture is served from or made from: at `height`, or at its own size
+    /// when that is none.
+    async fn stored(&self, row: &image_row::Model, height: Option<u32>) -> Option<Stored> {
+        if let Some(height) = height
+            && let Some(copy) = self.stored_copy(row, height).await
+        {
+            return Some(copy);
+        }
+        let file = self.original_file(row);
+        if self.fs.exists(&file).await {
+            let extension = COPIES.into_iter().find(|known| *known == row.extension).unwrap_or("webp");
+            return Some(Stored { file, extension, exact: height.is_none() });
+        }
+        height?;
+        self.stored_copy(row, KEPT).await.map(|copy| Stored { exact: false, ..copy })
+    }
+
     /// The provider whose pictures are served from the host of `url`.
-    fn image_host(&self, url: &Url) -> Result<&std::sync::Arc<Runtime>> {
+    fn image_host(&self, url: &Url) -> Result<&Arc<Runtime>> {
         let host = url.host_str().unwrap_or_default();
-        let serves = |runtime: &&std::sync::Arc<Runtime>| {
+        let serves = |runtime: &&Arc<Runtime>| {
             runtime.provider.info().hosts.iter().any(|known| known.images && known.covers(host))
         };
         self.runtimes.iter().find(serves).filter(|_| url.scheme() == "https").ok_or_else(|| {
@@ -120,31 +249,53 @@ impl Gateway {
             Url::parse(url).map_err(|_| Error::invalid("the address of the picture is not an address"))?;
         let runtime = self.image_host(&parsed)?;
         let key = parsed.to_string();
-        let known = image_row::Entity::find()
-            .filter(image_row::Column::Url.eq(&key))
-            .one(self.shared.db.conn())
-            .await?;
-        let now = mediarr_db::now();
-        let mut stale = false;
-        let row = match known {
-            Some(row) if row.expires_at > now && self.fs.exists(&self.original_file(&row)).await => row,
-            known => match self.fetch_image(runtime, &parsed, &key, known.as_ref()).await {
-                Ok(row) => row,
+        let mut known = self.image_row(&key).await?;
+        // What was fetched for somebody else may not hold what this size is made from, and it can
+        // be cleared away before it is read: then it is fetched once more.
+        for fetches in 0..=3 {
+            if let Some(row) = known.as_ref().filter(|row| row.expires_at > mediarr_db::now())
+                && let Some(picture) = self.stored_picture(row, height, false).await?
+            {
+                return Ok(picture);
+            }
+            if fetches == 3 {
+                break;
+            }
+            match self.fetched(runtime, &parsed, &key, known.as_ref(), height).await {
+                Ok(row) => known = Some(row),
                 Err(error) => {
                     let unanswered = matches!(
                         error,
                         Error::RateLimited { .. } | Error::Unreachable { .. } | Error::Unexpected { .. }
                     );
-                    match known {
-                        Some(row) if unanswered && self.fs.exists(&self.original_file(&row)).await => {
-                            stale = true;
-                            row
-                        }
-                        _ => return Err(error),
-                    }
+                    let Some(row) = known.filter(|_| unanswered) else { return Err(error) };
+                    return self.stored_picture(&row, height, true).await?.ok_or(error);
                 }
-            },
-        };
+            }
+        }
+        Err(Error::Internal("the picture was stored and is not there".into()))
+    }
+
+    async fn image_row(&self, key: &str) -> Result<Option<image_row::Model>> {
+        Ok(image_row::Entity::find()
+            .filter(image_row::Column::Url.eq(key))
+            .one(self.shared.db.conn())
+            .await?)
+    }
+
+    /// A stored picture at `height`, or at its own size when that is none. The copy of that
+    /// height is made when there is none yet. None when nothing is stored to make it from.
+    async fn stored_picture(
+        &self,
+        row: &image_row::Model,
+        height: Option<u32>,
+        stale: bool,
+    ) -> Result<Option<Picture>> {
+        let _turn = self.fetching.turn(&row.url).await;
+        let wanted = below(row, height);
+        let Some(stored) = self.stored(row, wanted).await else { return Ok(None) };
+        let bytes = self.fs.read(&stored.file).await?;
+        let now = mediarr_db::now();
         if now - row.last_used_at > chrono::Duration::hours(1) {
             image_row::Entity::update_many()
                 .col_expr(image_row::Column::LastUsedAt, Expr::value(now))
@@ -152,61 +303,69 @@ impl Gateway {
                 .exec(self.shared.db.conn())
                 .await?;
         }
-        let wanted = height.filter(|height| i64::from(*height) < i64::from(row.height));
-        let Some(height) = wanted else {
-            let bytes = self.fs.read(&self.original_file(&row)).await?;
-            return Ok(Picture { content_type: content_type(&row.extension), bytes, stale });
+        let Some(height) = wanted.filter(|_| !stored.exact) else {
+            return Ok(Some(Picture { content_type: content_type(stored.extension), bytes, stale }));
         };
-        for extension in COPIES {
-            let file = self.copy_file(&row, height, extension);
-            if self.fs.exists(&file).await {
-                return Ok(Picture {
-                    content_type: content_type(extension),
-                    bytes: self.fs.read(&file).await?,
-                    stale,
-                });
-            }
-        }
-        let original = self.fs.read(&self.original_file(&row)).await?;
-        let (bytes, extension) = tokio::task::spawn_blocking(move || resized(&original, height))
+        let copy = smaller(bytes.into(), vec![height])
             .await
-            .map_err(|error| Error::Internal(format!("the picture could not be resized: {error}")))?
+            .and_then(|copies| copies.into_iter().next().ok_or_else(|| "nothing was made".to_string()))
             .map_err(|error| Error::Internal(format!("the picture could not be resized: {error}")))?;
-        self.fs.write_atomic(&self.copy_file(&row, height, extension), &bytes).await?;
+        self.fs.write_atomic(&self.copy_file(row, height, copy.extension), &copy.bytes).await?;
         image_row::Entity::update_many()
             .col_expr(
                 image_row::Column::VariantSize,
                 mediarr_db::sea_orm::sea_query::ExprTrait::add(
                     Expr::col(image_row::Column::VariantSize),
-                    bytes.len() as i64,
+                    copy.bytes.len() as i64,
                 ),
             )
             .filter(image_row::Column::Id.eq(row.id))
             .exec(self.shared.db.conn())
             .await?;
-        Ok(Picture { content_type: content_type(extension), bytes, stale })
+        Ok(Some(Picture { content_type: content_type(copy.extension), bytes: copy.bytes, stale }))
     }
 
-    /// Fetches a picture from its host and stores it, or confirms the stored one.
-    async fn fetch_image(
+    /// The picture as fetched now, by this caller or by one who was already at it.
+    async fn fetched(
         &self,
-        runtime: &std::sync::Arc<Runtime>,
+        runtime: &Arc<Runtime>,
         url: &Url,
         key: &str,
         known: Option<&image_row::Model>,
+        height: Option<u32>,
+    ) -> Result<image_row::Model> {
+        if self.fetching.is_absent(key) {
+            return Err(Error::not_found(format!("the picture at {}", runtime.provider.info().name)));
+        }
+        let question = self.fetch_image(runtime, url, key, known, height);
+        self.fetching.asked.ask(key.to_string(), question).await
+    }
+
+    /// Fetches a picture from its host and stores it in the form that `height` needs, or
+    /// confirms the stored one.
+    async fn fetch_image(
+        &self,
+        runtime: &Arc<Runtime>,
+        url: &Url,
+        key: &str,
+        known: Option<&image_row::Model>,
+        height: Option<u32>,
     ) -> Result<image_row::Model> {
         let name = runtime.provider.info().name.to_string();
         let unexpected =
             |detail: String| Error::Unexpected { provider: name.clone(), detail: runtime.redact(&detail) };
-        let session = self.session(runtime, Mode::Normal);
         let patience =
             Duration::from_secs(self.shared.settings.get::<MetadataSettings>().longest_wait_seconds);
-        session.wait(patience).await?;
+        runtime
+            .pictures
+            .acquire(patience)
+            .await
+            .map_err(|retry_after| Error::RateLimited { provider: name.clone(), retry_after })?;
         let (agent, _) = self.shared.user_agent(runtime);
         let mut headers = vec![("accept", "image/*".to_string()), ("user-agent", agent)];
-        // The stored file can only be confirmed while it is still there.
+        // The stored file can only be confirmed while it is still there, and enough.
         if let Some(row) = known
-            && self.fs.exists(&self.original_file(row)).await
+            && self.stored(row, below(row, height)).await.is_some()
         {
             headers.extend(row.etag.clone().map(|etag| ("if-none-match", etag)));
             headers.extend(row.last_modified.clone().map(|modified| ("if-modified-since", modified)));
@@ -237,12 +396,13 @@ impl Gateway {
             return Ok(image_row::Model { expires_at: later(now, LIFETIME), ..row.clone() });
         }
         if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
+            self.fetching.note_absent(key);
             return Err(Error::not_found(format!("the picture at {name}")));
         }
         if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
-            let seconds = header("retry-after").and_then(|value| value.trim().parse().ok()).unwrap_or(5);
-            let retry_after = Duration::from_secs(seconds);
-            runtime.limiter.hold(retry_after);
+            let asked = header("retry-after").and_then(|value| retry_after(&value));
+            let retry_after = asked.unwrap_or(Duration::from_secs(5)).min(LONGEST_REST);
+            runtime.pictures.hold(retry_after);
             return Err(Error::RateLimited { provider: name, retry_after });
         }
         if !status.is_success() {
@@ -275,13 +435,28 @@ impl Gateway {
                 ));
             }
         };
+        let asked = height;
         let (width, height) = image::ImageReader::new(Cursor::new(&bytes))
             .with_guessed_format()
             .map_err(|error| unexpected(error.to_string()))?
             .into_dimensions()
             .map_err(|error| unexpected(format!("the picture cannot be read: {error}")))?;
-        if let Some(row) = known {
-            self.remove_image_files(row).await;
+        let bytes = Bytes::from(bytes);
+        let mut copies = Vec::new();
+        if let Some(asked) = asked.filter(|_| height > KEPT) {
+            let mut heights = vec![KEPT];
+            heights.extend((asked < KEPT).then_some(asked));
+            match smaller(bytes.clone(), heights).await {
+                Ok(made) => copies = made,
+                Err(error) => {
+                    tracing::debug!(url = key, %error, "a picture that cannot be made smaller is stored as it is");
+                }
+            }
+        }
+        let original = copies.is_empty().then_some(bytes);
+        let _turn = self.fetching.turn(key).await;
+        if let Some(row) = self.image_row(key).await? {
+            self.remove_image_files(&row).await;
         }
         let row = image_row::ActiveModel {
             url: Set(key.to_string()),
@@ -290,8 +465,8 @@ impl Gateway {
             extension: Set(extension.to_string()),
             width: Set(i32::try_from(width).unwrap_or(i32::MAX)),
             height: Set(i32::try_from(height).unwrap_or(i32::MAX)),
-            size: Set(bytes.len() as i64),
-            variant_size: Set(0),
+            size: Set(original.as_ref().map_or(0, |bytes| bytes.len() as i64)),
+            variant_size: Set(copies.iter().map(|copy| copy.bytes.len() as i64).sum()),
             etag: Set(etag),
             last_modified: Set(last_modified),
             fetched_at: Set(now),
@@ -320,13 +495,17 @@ impl Gateway {
             )
             .exec(self.shared.db.conn())
             .await?;
-        let row = image_row::Entity::find()
-            .filter(image_row::Column::Url.eq(key))
-            .one(self.shared.db.conn())
+        let row = self
+            .image_row(key)
             .await?
             .ok_or_else(|| Error::Internal("the picture was stored and is not there".into()))?;
         self.fs.create_dir_all(&self.image_folder(&row)).await?;
-        self.fs.write_atomic(&self.original_file(&row), &bytes).await?;
+        if let Some(bytes) = original {
+            self.fs.write_atomic(&self.original_file(&row), &bytes).await?;
+        }
+        for copy in copies {
+            self.fs.write_atomic(&self.copy_file(&row, copy.height, copy.extension), &copy.bytes).await?;
+        }
         Ok(row)
     }
 
@@ -351,11 +530,25 @@ impl Gateway {
     async fn remove_images(&self, rows: Vec<image_row::Model>) -> Result<u64> {
         let mut removed = 0;
         for row in rows {
-            self.remove_image_files(&row).await;
-            removed +=
-                image_row::Entity::delete_by_id(row.id).exec(self.shared.db.conn()).await?.rows_affected;
+            let _turn = self.fetching.turn(&row.url).await;
+            removed += self.remove_image(&row).await?;
         }
         Ok(removed)
+    }
+
+    /// Removes a picture with its files. The caller has its turn.
+    async fn remove_image(&self, row: &image_row::Model) -> Result<u64> {
+        self.remove_image_files(row).await;
+        Ok(image_row::Entity::delete_by_id(row.id).exec(self.shared.db.conn()).await?.rows_affected)
+    }
+
+    /// Whether the stored file of a picture is there, at the size it was stored at. A picture
+    /// without its original has the copy made in its place.
+    async fn is_whole(&self, row: &image_row::Model) -> bool {
+        match self.fs.metadata(&self.original_file(row)).await {
+            Ok(meta) => i64::try_from(meta.len()).is_ok_and(|len| len == row.size),
+            Err(_) => row.size == 0 && self.stored_copy(row, KEPT).await.is_some(),
+        }
     }
 
     /// How many pictures are kept and how many bytes they take, copies included.
@@ -393,22 +586,24 @@ impl Gateway {
                 .await?;
             let Some(last) = rows.last() else { return Ok(removed) };
             after = last.id;
-            let mut bad = Vec::new();
             for row in rows {
-                let good = match self.fs.metadata(&self.original_file(&row)).await {
-                    Ok(meta) => i64::try_from(meta.len()).is_ok_and(|len| len == row.size),
-                    Err(_) => false,
-                };
-                if !good {
-                    bad.push(row);
+                if self.is_whole(&row).await {
+                    continue;
+                }
+                // It may be on its way in, or stored anew since the row was read.
+                let _turn = self.fetching.turn(&row.url).await;
+                if let Some(row) = self.image_row(&row.url).await?
+                    && !self.is_whole(&row).await
+                {
+                    removed += self.remove_image(&row).await?;
                 }
             }
-            removed += self.remove_images(bad).await?;
         }
     }
 
     /// Removes every stored picture, or those of one provider.
     pub(crate) async fn purge_images(&self, provider: Option<&str>) -> Result<u64> {
+        self.fetching.forget_absences();
         let mut removed = 0;
         loop {
             let mut query = image_row::Entity::find();
@@ -424,8 +619,75 @@ impl Gateway {
         }
     }
 
-    /// Removes pictures nobody asked for in `keep`, then the least recently used ones until
-    /// at most `max_bytes` are kept.
+    /// Removes the original of a picture that is higher than [`KEPT`] and leaves its copies,
+    /// after making the one all others are made from. Says how many bytes that freed.
+    async fn drop_original(&self, url: &str) -> Result<i64> {
+        let _turn = self.fetching.turn(url).await;
+        let Some(row) = &self.image_row(url).await? else { return Ok(0) };
+        let mut added = 0;
+        if self.stored_copy(row, KEPT).await.is_none() {
+            let bytes = self.fs.read(&self.original_file(row)).await?;
+            let made = smaller(bytes.into(), vec![KEPT]).await.map_err(Error::Internal)?;
+            added = made.iter().map(|copy| copy.bytes.len() as i64).sum();
+            // Nothing is gained with an original that is as small as its copy.
+            if added >= row.size {
+                return Ok(0);
+            }
+            for copy in made {
+                self.fs.write_atomic(&self.copy_file(row, KEPT, copy.extension), &copy.bytes).await?;
+            }
+        }
+        self.fs.remove_file(&self.original_file(row)).await?;
+        image_row::Entity::update_many()
+            .col_expr(image_row::Column::Size, Expr::value(0i64))
+            .col_expr(image_row::Column::VariantSize, Expr::value(row.variant_size + added))
+            .filter(image_row::Column::Id.eq(row.id))
+            .exec(self.shared.db.conn())
+            .await?;
+        Ok(row.size - added)
+    }
+
+    /// Removes originals of pictures that are shown as copies, the least recently used first,
+    /// until at most `max_bytes` are kept.
+    async fn drop_originals(&self, max_bytes: u64) -> Result<()> {
+        let mut total = self.image_totals().await?.1;
+        let most = i64::try_from(max_bytes).unwrap_or(i64::MAX);
+        if total <= most {
+            return Ok(());
+        }
+        let candidates: Vec<String> = image_row::Entity::find()
+            .select_only()
+            .column(image_row::Column::Url)
+            .filter(image_row::Column::Size.gt(0))
+            .filter(image_row::Column::VariantSize.gt(0))
+            .filter(image_row::Column::Height.gt(KEPT))
+            .order_by_asc(image_row::Column::LastUsedAt)
+            .order_by_asc(image_row::Column::Id)
+            .into_tuple()
+            .all(self.shared.db.conn())
+            .await?;
+        for url in candidates {
+            if total <= most {
+                break;
+            }
+            match self.drop_original(&url).await {
+                Ok(freed) => total -= freed,
+                Err(error) => tracing::debug!(url, %error, "the original of a picture stays"),
+            }
+        }
+        Ok(())
+    }
+
+    /// The most megabytes of pictures the user allows, when the pictures in use did not fit
+    /// into that at the last housekeeping.
+    pub fn pictures_out_of_room(&self) -> Option<u32> {
+        let allowed = self.shared.settings.get::<MetadataSettings>().cache.image_max_megabytes;
+        let short = *self.out_of_room.lock().unwrap_or_else(|e| e.into_inner());
+        short.filter(|short| allowed <= *short).map(|_| allowed)
+    }
+
+    /// Removes pictures nobody asked for in `keep`. When what is left is more than `max_bytes`,
+    /// the originals of pictures shown as copies go, then the least recently used pictures.
     pub(crate) async fn prune_images(&self, keep: Duration, max_bytes: u64) -> Result<u64> {
         let cutoff = mediarr_db::now() - chrono::Duration::from_std(keep).unwrap_or(chrono::Duration::MAX);
         let mut removed = 0;
@@ -440,6 +702,9 @@ impl Gateway {
             }
             removed += self.remove_images(rows).await?;
         }
+        self.drop_originals(max_bytes).await?;
+        let used_since = mediarr_db::now() - IN_USE;
+        let mut in_use = false;
         loop {
             let total = u64::try_from(self.image_totals().await?.1).unwrap_or(0);
             if total <= max_bytes {
@@ -461,10 +726,13 @@ impl Gateway {
                     break;
                 }
                 over = over.saturating_sub(u64::try_from(row.size + row.variant_size).unwrap_or(0).max(1));
+                in_use |= row.last_used_at > used_since;
                 going.push(row);
             }
             removed += self.remove_images(going).await?;
         }
+        let allowed = self.shared.settings.get::<MetadataSettings>().cache.image_max_megabytes;
+        *self.out_of_room.lock().unwrap_or_else(|e| e.into_inner()) = in_use.then_some(allowed);
         Ok(removed)
     }
 }

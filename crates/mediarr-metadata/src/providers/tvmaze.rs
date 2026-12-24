@@ -19,7 +19,7 @@ use crate::needs::Kind;
 use crate::provider::{CrossReferences, Host, Info, Lookup, Provider, Query, Search, SeriesDetails};
 
 pub(crate) const API: &str = "https://api.tvmaze.com";
-const ID: &str = "tvmaze";
+pub(crate) const ID: &str = "tvmaze";
 
 static INFO: Info = Info {
     id: ID,

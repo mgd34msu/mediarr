@@ -16,10 +16,13 @@
 //! - pictures are added to the end, without the ones already there;
 //! - seasons and episodes that both providers have, by season number and by season and
 //!   episode number, have their empty values filled the same way. An episode only a later
-//!   provider has is not added: it may be the same episode under another number;
+//!   provider has is not added: it may be the same episode under another number. The exact
+//!   time of airing is taken only for an episode both have on about the same day, and the
+//!   specials of TVmaze, which it does not number, are told by their day and title;
 //! - `sources` names the providers that contributed, the primary one first.
 
 use crate::model::{Album, Artist, Episode, Ids, Image, Movie, Rating, Season, Series};
+use crate::providers::tvmaze;
 
 fn fill<T>(into: &mut Option<T>, from: Option<T>) {
     if into.is_none() {
@@ -102,7 +105,40 @@ fn season(into: &mut Season, from: Season) {
     images(&mut into.images, from.images);
 }
 
+/// Whether an exact time of airing from another provider can be of this episode. Providers do
+/// not number alike, so the same number can be another episode, aired on another day.
+fn aired_together(episode: &Episode, other: &Episode) -> bool {
+    let theirs = other.air_date.or_else(|| other.air_date_utc.map(|at| at.date_naive()));
+    match (episode.air_date, theirs) {
+        (Some(ours), Some(theirs)) => (ours - theirs).num_days().abs() <= 1,
+        _ => true,
+    }
+}
+
+/// The special among `episodes` that is `other`, for lists whose numbers of specials do not
+/// agree: the one of the same day with the same title, or the only one of that day when the
+/// day is also `alone` in the other list.
+fn special<'a>(episodes: &'a mut [Episode], other: &Episode, alone: bool) -> Option<&'a mut Episode> {
+    let day = other.air_date?;
+    let title = |episode: &Episode| -> Option<String> {
+        let title = episode.title.as_deref()?.chars().filter(|c| c.is_alphanumeric());
+        Some(title.flat_map(char::to_lowercase).collect()).filter(|title: &String| !title.is_empty())
+    };
+    let named = title(other);
+    let mut of_day: Vec<&mut Episode> =
+        episodes.iter_mut().filter(|known| known.season == 0 && known.air_date == Some(day)).collect();
+    let at = match of_day.iter().position(|known| named.is_some() && title(known) == named) {
+        Some(at) => at,
+        None if alone && of_day.len() == 1 => 0,
+        None => return None,
+    };
+    Some(of_day.swap_remove(at))
+}
+
 fn episode(into: &mut Episode, from: Episode) {
+    if aired_together(into, &from) {
+        fill(&mut into.air_date_utc, from.air_date_utc);
+    }
     union(&mut into.ids, from.ids);
     fill(&mut into.absolute_number, from.absolute_number);
     fill(&mut into.airs_after_season, from.airs_after_season);
@@ -111,7 +147,6 @@ fn episode(into: &mut Episode, from: Episode) {
     fill(&mut into.title, from.title);
     fill(&mut into.overview, from.overview);
     fill(&mut into.air_date, from.air_date);
-    fill(&mut into.air_date_utc, from.air_date_utc);
     fill(&mut into.runtime, from.runtime);
     fill(&mut into.finale, from.finale);
     ratings(&mut into.ratings, from.ratings);
@@ -153,9 +188,20 @@ pub fn series(into: &mut Series, from: Series) {
     if into.episodes.is_empty() {
         into.episodes = from.episodes;
     } else {
+        // Specials that TVmaze numbered itself, on either side, are not matched by number.
+        let counted =
+            [&into.sources, &from.sources].iter().any(|s| s.first().is_some_and(|id| id == tvmaze::ID));
+        let days: Vec<_> = from.episodes.iter().filter(|e| e.season == 0).map(|e| e.air_date).collect();
         for other in from.episodes {
-            let same = |known: &&mut Episode| known.season == other.season && known.number == other.number;
-            if let Some(known) = into.episodes.iter_mut().find(same) {
+            let known = if counted && other.season == 0 {
+                let alone = days.iter().filter(|day| **day == other.air_date).count() == 1;
+                special(&mut into.episodes, &other, alone)
+            } else {
+                into.episodes
+                    .iter_mut()
+                    .find(|known| known.season == other.season && known.number == other.number)
+            };
+            if let Some(known) = known {
                 episode(known, other);
             }
         }

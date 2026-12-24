@@ -127,7 +127,11 @@ pub(crate) fn list_ask() -> Result<Ask> {
 
 impl AnimeLists {
     async fn list(&self, session: &Session) -> Result<Arc<Vec<AnimeEntry>>> {
-        let fetched = session.text(Class::AnimeList, list_ask()?).await?;
+        // Without the list nothing is known about any series.
+        let fetched = session.text(Class::AnimeList, list_ask()?).await.map_err(|error| match error {
+            Error::NotFound(what) => Error::unexpected(INFO.name, format!("there is no {what}")),
+            other => other,
+        })?;
         let known = self.read.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some((at, list)) = known
             && at == fetched.fetched_at
@@ -144,6 +148,16 @@ impl AnimeLists {
 impl Provider for AnimeLists {
     fn info(&self) -> &Info {
         &INFO
+    }
+
+    /// Whatever else comes with status 200, such as a maintenance page, is not the list.
+    fn unusable_answer(&self, body: &[u8]) -> Option<String> {
+        match parse(&String::from_utf8_lossy(body)) {
+            Ok(list) if !list.is_empty() => None,
+            Ok(_) => Some("the list has no entries".into()),
+            Err(Error::Unexpected { detail, .. }) => Some(detail),
+            Err(error) => Some(error.to_string()),
+        }
     }
 
     async fn test(&self, session: &Session) -> Result<String> {

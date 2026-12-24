@@ -15,7 +15,10 @@
 //! that server in place of musicbrainz.org.
 //!
 //! A copy that has not been filled once is not relied on: until then, what it lacks is
-//! asked of the source in either mode. Every copy is a database file of its own, in the
+//! asked of the source in either mode, and what it holds is good for as long as an answer in
+//! the cache. The same goes for a copy in the mode *Local first* that is paused or has not
+//! been updated for some days: nothing keeps its answers current then, so they are asked for
+//! again like any other, and stand in when the source cannot be asked. Every copy is a database file of its own, in the
 //! folder the settings name, so that it can be kept on another disk and thrown away whole.
 
 mod musicbrainz;
@@ -23,7 +26,7 @@ mod tmdb;
 mod tvmaze;
 mod whole;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -36,7 +39,7 @@ use mediarr_http::HttpClient;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::gateway::Gateway;
+use crate::gateway::{CREDENTIALS_EVENT, Gateway};
 use mediarr_db::copy::Store;
 
 /// The command that fills and updates the copies.
@@ -45,6 +48,21 @@ pub const SYNC: &str = "SyncMetadataCopies";
 /// A copy updated this long ago or less is not updated again by the daily run: the run is
 /// daily, give or take the time an update takes.
 const UPDATED_RECENTLY: chrono::TimeDelta = chrono::TimeDelta::hours(20);
+
+/// A copy whose last update is longer ago than this has fallen behind its source.
+const BEHIND: chrono::TimeDelta = chrono::TimeDelta::days(3);
+
+/// While one copy takes long, the others are looked at this often: one that has fallen due,
+/// was switched on or was given its key does not wait for the long one to end.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long the counted titles and answers of a copy are shown before they are counted again:
+/// counting over a million of them takes a while, and the status is asked every few seconds.
+const COUNT_LASTS: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A copy is not written to a disk with less room left than this: the database of the
+/// application is often on the same one.
+const LEAST_FREE: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The sources that can be copied, in the order they are shown.
 pub const SOURCES: [&str; 5] = ["tmdb", "tvmaze", "thexem", "animelists", "musicbrainz"];
@@ -180,8 +198,10 @@ impl CopySettings {
 /// What a copy said to a question.
 #[derive(Debug)]
 pub(crate) enum Answer {
-    /// The answer, as the source gave it, and when it was read from the source.
-    Body(String, DateTime<Utc>),
+    /// The answer, as the source gave it, and when it was read from the source. `current` says
+    /// that it holds whatever its age: the updates of the copy replace what changes at the
+    /// source, or the source is never to be asked.
+    Body { body: String, fetched_at: DateTime<Utc>, current: bool },
     /// There is nothing: the copy is to be relied on and does not have it.
     Missing(String),
     /// Ask the source.
@@ -242,7 +262,11 @@ pub struct Copies {
     http: HttpClient,
     stores: tokio::sync::Mutex<HashMap<PathBuf, Store>>,
     progress: Mutex<HashMap<&'static str, CopyProgress>>,
-    server: Mutex<Option<(String, HttpClient)>>,
+    server: Mutex<Option<(String, bool, HttpClient)>>,
+    /// The user's MusicBrainz server and what went wrong the last time it was asked.
+    answered: Mutex<Option<(String, Option<String>)>>,
+    /// Titles, whole titles and answers of each copy, and when they were counted.
+    counted: Mutex<HashMap<PathBuf, (std::time::Instant, i64, i64, i64)>>,
 }
 
 pub(crate) fn source_name(source: &str) -> &'static str {
@@ -269,6 +293,8 @@ impl Copies {
             stores: tokio::sync::Mutex::new(HashMap::new()),
             progress: Mutex::new(HashMap::new()),
             server: Mutex::new(None),
+            answered: Mutex::new(None),
+            counted: Mutex::new(HashMap::new()),
         }
     }
 
@@ -321,14 +347,30 @@ impl Copies {
 
     fn finish(&self, source: &str) {
         self.progress.lock().unwrap_or_else(|e| e.into_inner()).remove(source);
+        self.counted.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// Fails when the disk the copies are on is nearly full.
+    pub(crate) async fn room(&self) -> Result<()> {
+        let folder = self.folder(&self.settings());
+        match self.fs.disk_space(&folder).await {
+            Ok(space) if space.free < LEAST_FREE => Err(Error::invalid(format!(
+                "less than 2 GB are free on the disk of {}; the copy goes on once there is room",
+                folder.display()
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// The client for the user's MusicBrainz server: guarded like every service of the
     /// user's, and in safe mode only read at its web service.
     pub(crate) fn server_client(&self, server: &str) -> Result<HttpClient> {
         let mut known = self.server.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, client)) = known.as_ref()
+        // A client made before safe mode was switched on or off keeps the old rules.
+        let safe = self.http.policy().safe_mode();
+        if let Some((at, then, client)) = known.as_ref()
             && at == server
+            && *then == safe
         {
             return Ok(client.clone());
         }
@@ -339,8 +381,27 @@ impl Copies {
             .http
             .for_service("MUSICBRAINZ_SERVER", server, allow)
             .map_err(|e| Error::invalid(format!("the MusicBrainz server {server} cannot be used: {e}")))?;
-        *known = Some((server.to_string(), client.clone()));
+        *known = Some((server.to_string(), safe, client.clone()));
         Ok(client)
+    }
+
+    /// Notes whether the user's MusicBrainz server answered.
+    fn server_answered(&self, server: &str, failure: Option<String>) {
+        *self.answered.lock().unwrap_or_else(|e| e.into_inner()) = Some((server.to_string(), failure));
+    }
+
+    /// Whether the copy of `provider` is filled and in use, so that it answers what it holds
+    /// even when the provider itself cannot be asked.
+    pub(crate) async fn can_answer(&self, provider: &str) -> bool {
+        let settings = self.settings();
+        if settings.mode(provider) == CopyMode::Live {
+            return false;
+        }
+        if provider == "musicbrainz" {
+            return true;
+        }
+        let Some(store) = self.existing(provider).await else { return false };
+        store.state("ready").await.ok().flatten().is_some()
     }
 
     /// What the copy of `provider` says to the question kept under `key`.
@@ -355,22 +416,41 @@ impl Copies {
         }
         let Some(store) = self.existing(provider).await else { return Answer::Pass };
         let ready = store.state("ready").await.ok().flatten().is_some();
+        let updated: Option<DateTime<Utc>> =
+            store.state("last_update").await.ok().flatten().and_then(|at| at.parse().ok());
         // A copy that was never filled is not relied on.
         let relied_on = mode == CopyMode::LocalOnly && ready;
+        let kept_up =
+            ready && !settings.paused(provider) && updated.is_some_and(|at| Utc::now() - at <= BEHIND);
+        // What is made from the index is as old as the last update of the index.
+        let as_of = updated.unwrap_or_else(Utc::now);
         let found = match provider {
             "tmdb" => {
                 let hide = self.settings.get::<crate::settings::MetadataSettings>().hide_adult_titles;
-                tmdb::answer(&store, key, ready, relied_on, hide).await
+                tmdb::answer(&store, key, ready.then_some(as_of), relied_on, hide).await
             }
-            "tvmaze" => tvmaze::answer(&store, key, ready, relied_on).await,
+            "tvmaze" => tvmaze::answer(&store, key, ready.then_some(as_of), relied_on).await,
             "thexem" | "animelists" => whole::answer(&store, key).await,
             _ => return Answer::Pass,
         };
         match found {
-            Ok(Some(body)) => Answer::Body(body.0, body.1),
-            Ok(None) if relied_on => {
-                Answer::Missing(format!("{key} is not in the local copy of {}", source_name(provider)))
+            Ok(Some((body, fetched_at))) => Answer::Body { body, fetched_at, current: relied_on || kept_up },
+            Ok(None) if relied_on && provider == "tmdb" && !tmdb::holds(key) => {
+                Answer::Failed(Error::invalid(
+                    "TMDB is set to Local only, and a local copy holds only titles: lists, collections, people, \
+                     Discover pages and the like have to be read from TMDB, which Local first allows",
+                ))
             }
+            Ok(None) if relied_on => match self.unread(&store, provider, key).await {
+                Ok(false) => {
+                    Answer::Missing(format!("{key} is not in the local copy of {}", source_name(provider)))
+                }
+                Ok(true) => Answer::Failed(Error::Unreachable {
+                    provider: source_name(provider).to_string(),
+                    detail: "it is set to Local only, and its local copy has not read this title yet".into(),
+                }),
+                Err(error) => Answer::Failed(error),
+            },
             Ok(None) => Answer::Pass,
             Err(error) if relied_on => Answer::Failed(error),
             Err(error) => {
@@ -378,6 +458,24 @@ impl Copies {
                 Answer::Pass
             }
         }
+    }
+
+    /// Whether a question is about a title that the index of the copy lists and that has not
+    /// been read in full yet. The source has such a title.
+    async fn unread(&self, store: &Store, provider: &str, key: &str) -> Result<bool> {
+        // The seasons of a series that was looked up on its own are read with the next update.
+        if provider == "tmdb"
+            && let Some((kind, id)) = tmdb::season_of(key)
+        {
+            return Ok(store.item(kind, &id).await?.is_some_and(|(_, whole)| !whole));
+        }
+        let title = match provider {
+            "tmdb" => tmdb::details_of(key),
+            "tvmaze" => tvmaze::show_of(key),
+            _ => None,
+        };
+        let Some((kind, id)) = title else { return Ok(false) };
+        Ok(store.item(kind, &id).await?.is_some())
     }
 
     /// Keeps an answer the source just gave, when its copy keeps answers of that kind.
@@ -428,7 +526,13 @@ impl Copies {
             last_result: None,
         };
         if source == "musicbrainz" {
-            status.ready = !settings.musicbrainz.server.trim().is_empty();
+            let server = settings.musicbrainz.server.trim();
+            status.ready = !server.is_empty();
+            let answered = self.answered.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some((_, failure)) = answered.filter(|(at, _)| at == server.trim_end_matches('/')) {
+                status.ready = failure.is_none();
+                status.last_error = failure;
+            }
             return status;
         }
         status.path = Some(self.path_of(&settings, source).display().to_string());
@@ -449,13 +553,25 @@ impl Copies {
         {
             status.next_update = Some(last + chrono::Duration::days(1));
         }
-        if let Ok((items, complete)) = store.item_count().await {
-            status.items = items;
-            status.complete_items = complete;
-        }
-        status.documents = store.doc_count().await.unwrap_or(0);
+        (status.items, status.complete_items, status.documents) = self.counts(&store).await;
         status.size_bytes = store.size().await;
         status
+    }
+
+    /// The titles of a copy, those that are whole, and its answers.
+    async fn counts(&self, store: &Store) -> (i64, i64, i64) {
+        let path = store.path().to_path_buf();
+        let known = self.counted.lock().unwrap_or_else(|e| e.into_inner()).get(&path).copied();
+        if let Some((at, items, complete, documents)) = known
+            && at.elapsed() < COUNT_LASTS
+        {
+            return (items, complete, documents);
+        }
+        let (items, complete) = store.item_count().await.unwrap_or_default();
+        let documents = store.doc_count().await.unwrap_or(0);
+        let counted = (std::time::Instant::now(), items, complete, documents);
+        self.counted.lock().unwrap_or_else(|e| e.into_inner()).insert(path, counted);
+        (items, complete, documents)
     }
 
     /// Throws a copy away: its file is deleted, and it is filled again at its next update.
@@ -471,6 +587,7 @@ impl Copies {
         if let Some(store) = self.stores.lock().await.remove(&path) {
             store.close().await;
         }
+        self.counted.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
         for suffix in ["", "-wal", "-shm"] {
             let mut name = path.clone().into_os_string();
             name.push(suffix);
@@ -540,6 +657,7 @@ where
         if pending.len() >= WRITE_EVERY || written.elapsed() >= std::time::Duration::from_secs(5) {
             store.write(std::mem::take(&mut pending)).await?;
             written = std::time::Instant::now();
+            run.copies.room().await?;
         }
         if run.stopped() {
             store.write(pending).await?;
@@ -548,6 +666,18 @@ where
     }
     store.write(pending).await?;
     Ok(Some(Pumped { done, failed }))
+}
+
+/// The mark that a copy is being updated, taken away however the update ends.
+struct Running<'a> {
+    copies: &'a Copies,
+    source: &'static str,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.copies.finish(self.source);
+    }
 }
 
 /// What a fill or an update hands its work: where to report and when to stop.
@@ -579,19 +709,57 @@ impl Gateway {
 
     /// Fills or updates the copies that are due, or the one given whether due or not. Each
     /// copy is updated on its own, side by side with the others; one that is being updated
-    /// already is left to that update.
+    /// already is left to that update. While one of them takes long, those that fall due in the
+    /// meantime are updated too.
     pub async fn sync_copies(
         self: &Arc<Self>,
         only: Option<&str>,
         ctx: Option<&CommandContext>,
     ) -> Result<String> {
-        let settings = self.copies().settings();
-        let runs = SOURCES
-            .into_iter()
-            .filter(|source| only.is_none_or(|o| o == *source) && *source != "musicbrainz")
-            .filter(|source| settings.mode(source) != CopyMode::Live && !settings.paused(source))
-            .map(|source| self.sync_one(source, only.is_some(), ctx));
-        let said: Vec<String> = futures_util::future::join_all(runs).await.into_iter().flatten().collect();
+        use futures_util::StreamExt as _;
+        let mut runs = futures_util::stream::FuturesUnordered::new();
+        let mut running: HashSet<&'static str> = HashSet::new();
+        // When each copy was started here, and with what: the key of its provider or the
+        // address of its server. It is started again for new ones, or a day later.
+        let mut started: HashMap<&'static str, (std::time::Instant, String)> = HashMap::new();
+        let mut said: Vec<String> = Vec::new();
+        loop {
+            let settings = self.copies().settings();
+            started.retain(|source, _| settings.mode(source) != CopyMode::Live && !settings.paused(source));
+            for source in SOURCES.into_iter().filter(|source| only.is_none_or(|o| o == *source)) {
+                if settings.mode(source) == CopyMode::Live
+                    || settings.paused(source)
+                    || running.contains(source)
+                    || ctx.is_some_and(CommandContext::is_cancelled)
+                {
+                    continue;
+                }
+                let with = if source == "musicbrainz" {
+                    settings.musicbrainz.server.clone()
+                } else {
+                    format!("{:?}", self.runtime(source).map(|r| r.credentials()).unwrap_or_default())
+                };
+                let lately = started.get(source).is_some_and(|(at, then)| {
+                    *then == with && at.elapsed() < UPDATED_RECENTLY.to_std().unwrap_or_default()
+                });
+                if lately {
+                    continue;
+                }
+                started.insert(source, (std::time::Instant::now(), with));
+                running.insert(source);
+                runs.push(async move { (source, self.sync_one(source, only.is_some(), ctx).await) });
+            }
+            if runs.is_empty() {
+                break;
+            }
+            tokio::select! {
+                Some((source, outcome)) = runs.next() => {
+                    running.remove(source);
+                    said.extend(outcome);
+                }
+                () = tokio::time::sleep(LOOK_AGAIN) => {}
+            }
+        }
         Ok(if said.is_empty() { "No copy was due".into() } else { said.join("; ") })
     }
 
@@ -603,7 +771,20 @@ impl Gateway {
     ) -> Option<String> {
         let copies = self.copies();
         let name = source_name(source);
+        if source == "musicbrainz" {
+            // MusicBrainz's own server does the copying; what is left is to see that it answers.
+            let settings = copies.settings().musicbrainz;
+            let failure = musicbrainz::check(copies, &settings).await?;
+            return Some(format!("{name}: {failure}"));
+        }
         let outcome: Result<Option<String>> = async {
+            // Without the key there is nothing to read it with, which is no failure of the copy.
+            if self.runtime(source).is_ok_and(|runtime| !runtime.configured()) {
+                if let Some(store) = copies.existing(source).await {
+                    store.clear_state("last_error").await?;
+                }
+                return Ok(asked.then(|| "it needs a key, and none is set".to_string()));
+            }
             let store = copies.store(source).await?;
             let ready = store.state("ready").await?.is_some();
             let last: Option<DateTime<Utc>> =
@@ -622,14 +803,20 @@ impl Gateway {
                 }
                 running.insert(source, CopyProgress { phase: "starting".into(), done: 0, total: 0 });
             }
+            let running = Running { copies, source };
             let run = Run { copies, source, ctx };
             let started = Utc::now();
-            let outcome = match source {
-                "tmdb" => tmdb::sync(self, &store, &run).await,
-                "tvmaze" => tvmaze::sync(self, &store, &run).await,
-                _ => whole::sync(self, &store, &run).await,
+            // What went wrong before is not what is happening now.
+            store.clear_state("last_error").await?;
+            let outcome = match copies.room().await {
+                Err(full) => Err(full),
+                Ok(()) => match source {
+                    "tmdb" => tmdb::sync(self, &store, &run).await,
+                    "tvmaze" => tvmaze::sync(self, &store, &run).await,
+                    _ => whole::sync(self, &store, &run).await,
+                },
             };
-            copies.finish(source);
+            drop(running);
             match outcome {
                 Ok(Some(summary)) => {
                     store.set_state("ready", "1").await?;
@@ -655,16 +842,20 @@ impl Gateway {
     }
 }
 
-/// When the settings of the copies change, a copy that was switched on starts filling at once,
-/// not at the next daily run. Copies updated today are left alone by that run.
+/// When the settings of the copies or the keys of a provider change, a copy that was switched
+/// on or can now be read starts filling at once, not at the next daily run. Copies updated today
+/// are left alone by that run.
 pub fn follow_settings(core: &mediarr_core::Core) {
     let mut events = core.events().subscribe();
     let commands = core.commands().clone();
     let resource = format!("settings/{}", <CopySettings as Section>::KEY);
+    // A copy that waited for a key starts when the key is entered.
     tokio::spawn(async move {
         loop {
             match events.recv().await {
-                mediarr_core::events::Received::Event(event) if event.resource == resource => {
+                mediarr_core::events::Received::Event(event)
+                    if event.resource == resource || event.resource == CREDENTIALS_EVENT =>
+                {
                     let pushed = commands
                         .push(
                             SYNC,
@@ -753,7 +944,16 @@ impl HealthCheck for CopyBehindCheck {
     async fn check(&self) -> Vec<HealthIssue> {
         let mut issues = Vec::new();
         for status in self.0.copies().statuses().await {
-            if status.mode == CopyMode::Live || status.source == "musicbrainz" {
+            if status.mode == CopyMode::Live {
+                continue;
+            }
+            if status.source == "musicbrainz" {
+                // What the server's failure says begins with whose it is.
+                if let Some(error) = &status.last_error {
+                    let mut said = error.chars();
+                    let first = said.next().into_iter().flat_map(char::to_uppercase);
+                    issues.push(HealthIssue::new(Level::Warning, first.chain(said).collect::<String>()));
+                }
                 continue;
             }
             if let Some(error) = &status.last_error {
@@ -763,7 +963,7 @@ impl HealthCheck for CopyBehindCheck {
                 ));
                 continue;
             }
-            let behind = status.last_update.is_some_and(|at| Utc::now() - at > chrono::Duration::days(3));
+            let behind = status.last_update.is_some_and(|at| Utc::now() - at > BEHIND);
             if status.ready && behind && !status.paused {
                 issues.push(HealthIssue::new(
                     Level::Warning,

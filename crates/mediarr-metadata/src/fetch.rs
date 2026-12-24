@@ -1,7 +1,7 @@
 //! How a provider reads from its site: through the cache, within its rate limit, and without
 //! its credentials ever being written anywhere.
 //!
-//! A provider describes one GET as an [`Ask`] and gives it to its [`Session`]. The session
+//! A provider describes one request as an [`Ask`] and gives it to its [`Session`]. The session
 //!
 //! 1. answers from the cache while the cached answer is within its lifetime;
 //! 2. otherwise waits for the provider's rate limit, lets the provider sign the request, and
@@ -14,10 +14,10 @@
 //!    rate limit is further away than the user is willing to wait) serves the cached answer
 //!    past its time and says since when it has been out of date.
 //!
-//! The address of an `Ask` is the cache key. A key or token is added only to the request
-//! that is sent ([`Ask::secret_query`], [`Ask::secret_header`]), and every message this
-//! module produces is passed through [`Runtime::redact`], which blanks out the user's
-//! credentials wherever they appear.
+//! The address of an `Ask` is the cache key, with what stands for its form when it has one. A
+//! key or token is added only to the request that is sent ([`Ask::secret_query`],
+//! [`Ask::secret_header`]), and every message this module produces is passed through
+//! [`Runtime::redact`], which blanks out the user's credentials wherever they appear.
 //!
 //! Every request says who is asking: `Mediarr/<version>`. A provider that asks its clients
 //! for a way to reach their operator gets ` ( <contact> )` after it, where the contact is
@@ -26,8 +26,9 @@
 //! health page can say the provider asks for more.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use mediarr_core::events::{Action, EventBus};
@@ -36,12 +37,14 @@ use mediarr_db::Db;
 use mediarr_db::sea_orm::sea_query::OnConflict;
 use mediarr_db::sea_orm::{ActiveValue::Set, EntityTrait};
 use mediarr_http::{HttpClient, Request, StatusCode, Url};
+use sha2::{Digest, Sha256};
 
 use crate::cache::{Class, Entry, Store};
 use crate::entity::{cache, provider as provider_row};
 use crate::error::{Error, Result};
-use crate::limiter::Limiter;
-use crate::provider::{Capability, Provider, capabilities};
+use crate::limiter::{Limit, Limiter};
+use crate::pending::Pending;
+use crate::provider::{Capability, Provider, Refusal, capabilities};
 use crate::settings::MetadataSettings;
 
 /// The longest cache key that is kept. No provider needs an address anywhere near this.
@@ -54,13 +57,22 @@ const LARGEST_COPY_BODY: usize = 512 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to stay away after a 429 that does not say.
 const UNSAID_RETRY: Duration = Duration::from_secs(5);
+/// How long a key a provider refused is left alone before it is tried again. A provider can
+/// refuse a good key by mistake, and must not stay switched off until somebody notices.
+const REFUSED_KEY_REST: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+/// The pace of pictures. Their hosts are not the addresses the providers publish their limits
+/// for, and a page of a library asks for many at once.
+const PICTURE_LIMIT: Limit = Limit::new(20, Duration::from_secs(1), "chosen here");
+/// The longest a copy waits before it tries a request again, whatever the source asks.
+const LONGEST_COPY_WAIT: Duration = Duration::from_secs(15 * 60);
 /// The event resource that tells of a change in a provider's state.
 pub const PROVIDER_EVENT: &str = "metadataProvider";
 
-/// One GET a provider wants answered.
+/// One question a provider wants answered: a GET, or a POST when it has a form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     url: Url,
+    form: Vec<(String, String)>,
     accept: String,
     headers: Vec<(String, String)>,
     secret_query: Vec<(String, String)>,
@@ -90,6 +102,7 @@ impl Ask {
     fn of(url: Url) -> Self {
         Self {
             url,
+            form: Vec::new(),
             accept: "application/json".to_string(),
             headers: Vec::new(),
             secret_query: Vec::new(),
@@ -100,6 +113,13 @@ impl Ask {
 
     pub fn query(mut self, name: &str, value: &str) -> Self {
         self.url.query_pairs_mut().append_pair(name, value);
+        self
+    }
+
+    /// A field of a form that is sent as the body, for a question that is too long to be an
+    /// address. What identifies the user goes into the body as well then.
+    pub fn form(mut self, name: &str, value: &str) -> Self {
+        self.form.push((name.to_string(), value.to_string()));
         self
     }
 
@@ -133,9 +153,14 @@ impl Ask {
         self
     }
 
-    /// The address without anything that identifies the user: what the answer is kept under.
+    /// What the answer is kept under: the address without anything that identifies the user,
+    /// and what stands for the form when there is one.
     pub fn key(&self) -> String {
-        self.url.to_string()
+        if self.form.is_empty() {
+            return self.url.to_string();
+        }
+        let form = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(&self.form).finish();
+        format!("{}#{}", self.url, hex::encode(Sha256::digest(form.as_bytes())))
     }
 
     fn host(&self) -> &str {
@@ -168,12 +193,26 @@ pub struct Fetched {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct State {
     pub key_rejected: bool,
+    /// When the key was last refused.
+    refused_at: Option<DateTime<Utc>>,
+    /// The key has been used as often as it may be, and is left alone until then. It is not
+    /// kept in the database.
+    used_up_until: Option<Instant>,
     pub contact_missed_at: Option<DateTime<Utc>>,
     pub last_success_at: Option<DateTime<Utc>>,
     pub last_error_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
     /// When the state was last written; successes are written at most once a minute.
     saved_at: Option<DateTime<Utc>>,
+}
+
+impl State {
+    /// How long the key is still left alone because it is used up, when it is.
+    fn used_up_for(&self) -> Option<Duration> {
+        self.used_up_until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            .filter(|rest| !rest.is_zero())
+    }
 }
 
 /// One credential of a provider, as far as anyone outside the gateway may know it.
@@ -234,7 +273,11 @@ pub struct ProviderStatus {
 pub struct Runtime {
     pub(crate) provider: Arc<dyn Provider>,
     pub(crate) limiter: Limiter,
+    /// The limit of the hosts that serve pictures.
+    pub(crate) pictures: Limiter,
     state: Mutex<State>,
+    /// One writer of the provider's row at a time: the one that writes last has read last.
+    saving: tokio::sync::Mutex<()>,
     credentials: RwLock<BTreeMap<String, String>>,
     /// Tokens the provider was given in exchange for the credentials.
     concealed: RwLock<Vec<String>>,
@@ -261,6 +304,9 @@ impl Runtime {
             }
             state = State {
                 key_rejected: row.key_rejected,
+                // Nothing is asked with a refused key, so the last error was the refusal.
+                refused_at: row.last_error_at.filter(|_| row.key_rejected),
+                used_up_until: None,
                 contact_missed_at: row.contact_missed_at,
                 last_success_at: row.last_success_at,
                 last_error_at: row.last_error_at,
@@ -271,7 +317,9 @@ impl Runtime {
         Self {
             provider,
             limiter,
+            pictures: Limiter::new(PICTURE_LIMIT),
             state: Mutex::new(state),
+            saving: tokio::sync::Mutex::new(()),
             credentials: RwLock::new(credentials),
             concealed: RwLock::new(Vec::new()),
         }
@@ -302,9 +350,21 @@ impl Runtime {
         self.concealed.write().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    /// Forgets that the provider refused the credentials: they have just been changed.
+    /// Forgets that the provider refused the credentials or that they were used up: they have
+    /// just been changed.
     pub(crate) fn forgive(&self) {
-        self.change(|state| state.key_rejected = false);
+        self.change(|state| {
+            state.key_rejected = false;
+            state.refused_at = None;
+            state.used_up_until = None;
+        });
+    }
+
+    /// The provider refused the key so lately that it is not tried again yet.
+    pub(crate) fn key_rests(&self) -> bool {
+        let state = self.state();
+        let since = state.refused_at.map(|at| mediarr_db::now() - at);
+        state.key_rejected && since.is_some_and(|since| since.abs() < REFUSED_KEY_REST)
     }
 
     /// Every credential the provider requires is set.
@@ -342,7 +402,7 @@ impl Runtime {
         let info = self.provider.info();
         let state = self.state();
         let credentials = self.credentials.read().unwrap_or_else(|e| e.into_inner());
-        let held = self.limiter.held_for();
+        let held = self.limiter.held_for().max(state.used_up_for());
         let configured = info.credentials.iter().all(|c| !c.required || credentials.contains_key(c.name));
         let failing = match (state.last_error_at, state.last_success_at) {
             (Some(error), Some(success)) => error > success,
@@ -411,7 +471,7 @@ fn scrub_addresses(text: &str) -> String {
 }
 
 /// What every session shares.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Shared {
     pub http: HttpClient,
     pub db: Db,
@@ -420,7 +480,12 @@ pub(crate) struct Shared {
     pub settings: SettingsStore,
     /// The local copies of sources, asked before the cache and the source.
     pub copies: Arc<crate::mirror::Copies>,
+    /// The questions on their way to a provider.
+    pub asking: Asking,
 }
+
+/// What became of the questions that are on their way, for those who ask the same.
+pub(crate) type Asking = Pending<std::result::Result<Fetched, Unanswered>>;
 
 impl Shared {
     /// The name every request goes out under, for a provider that does or does not ask for a
@@ -440,6 +505,7 @@ impl Shared {
 
     /// Writes the provider's state and tells subscribers when `announce` is set.
     pub(crate) async fn save(&self, runtime: &Runtime, announce: bool) {
+        let turn = runtime.saving.lock().await;
         let now = mediarr_db::now();
         let state = runtime.change(|state| {
             state.saved_at = Some(now);
@@ -479,6 +545,7 @@ impl Shared {
         if let Err(error) = written {
             tracing::warn!(provider = runtime.id(), %error, "the state of a metadata provider could not be saved");
         }
+        drop(turn);
         if announce {
             self.events.publish(PROVIDER_EVENT, Action::Updated, None, &runtime.status());
         }
@@ -490,6 +557,8 @@ impl Shared {
             let was_failing = state.key_rejected || state.last_error_at > state.last_success_at;
             state.last_success_at = Some(now);
             state.key_rejected = false;
+            state.refused_at = None;
+            state.used_up_until = None;
             (was_failing, state.saved_at.is_none_or(|at| now - at > chrono::Duration::minutes(1)))
         });
         if was_failing || due {
@@ -504,7 +573,10 @@ impl Shared {
             let news = state.last_error_at <= state.last_success_at || (rejected && !state.key_rejected);
             state.last_error_at = Some(now);
             state.last_error = Some(error.to_string());
-            state.key_rejected |= rejected;
+            if rejected {
+                state.key_rejected = true;
+                state.refused_at = Some(now);
+            }
             news
         });
         tracing::warn!(provider = runtime.id(), %error, "a metadata provider could not be asked");
@@ -519,11 +591,38 @@ pub struct Age {
     pub stale_since: Option<DateTime<Utc>>,
 }
 
+/// Why a question got no answer from the provider itself.
+#[derive(Debug, Clone)]
+pub(crate) enum Unanswered {
+    /// The provider could not be asked, or what it said cannot be used: what it said before is
+    /// better than nothing.
+    Unasked(Error),
+    /// The provider was asked and does not answer this question any more, so that what it said
+    /// before no longer counts.
+    TurnedDown(Error),
+}
+
+impl From<Error> for Unanswered {
+    fn from(error: Error) -> Self {
+        Self::Unasked(error)
+    }
+}
+
+impl From<Unanswered> for Error {
+    fn from(unanswered: Unanswered) -> Self {
+        let (Unanswered::Unasked(error) | Unanswered::TurnedDown(error)) = unanswered;
+        error
+    }
+}
+
 /// One provider's access to its site for the length of one call.
 pub struct Session {
     shared: Arc<Shared>,
     runtime: Arc<Runtime>,
     mode: Mode,
+    /// Nobody waits for the answers: they are only kept current, which is no use of them, and
+    /// what became of each question is what the run reports.
+    background: bool,
     parts: Mutex<Age>,
 }
 
@@ -534,13 +633,22 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
-    /// Whether adult titles are asked for in searches and lists to browse.
+    /// Whether adult titles are shown in searches and lists to browse.
+    pub(crate) fn wants_adult(&self) -> bool {
+        !self.shared.settings.get::<MetadataSettings>().hide_adult_titles
+    }
+
+    /// The same, as a provider is asked for it.
     pub(crate) fn include_adult(&self) -> &'static str {
-        if self.shared.settings.get::<MetadataSettings>().hide_adult_titles { "false" } else { "true" }
+        if self.wants_adult() { "true" } else { "false" }
     }
 
     pub(crate) fn new(shared: Arc<Shared>, runtime: Arc<Runtime>, mode: Mode) -> Self {
-        Self { shared, runtime, mode, parts: Mutex::new(Age::default()) }
+        Self { shared, runtime, mode, background: false, parts: Mutex::new(Age::default()) }
+    }
+
+    pub(crate) fn in_background(self) -> Self {
+        Self { background: true, ..self }
     }
 
     /// The short name of the provider this session belongs to.
@@ -605,44 +713,90 @@ impl Session {
             return Err(Error::Internal(format!("{} is not a host of {}", ask.host(), self.name())));
         }
         if self.mode == Mode::Probe {
-            let fetched = self.ask_provider(class, &ask, &key, None).await?;
+            let fetched = self.ask_provider(class, &ask, &key, None).await.map_err(Error::from)?;
             self.note(&fetched);
             return Ok(fetched);
         }
+        let now = mediarr_db::now();
+        // An answer of the local copy that nothing keeps current: it is good for as long as any
+        // answer, and after that it stands in when the source cannot be asked.
+        let mut copied = None;
         match self.shared.copies.answer(self.runtime.id(), &key).await {
-            crate::mirror::Answer::Body(body, fetched_at) => {
-                let fetched = Fetched { body: Arc::from(body), fetched_at, stale_since: None };
-                self.note(&fetched);
-                return Ok(fetched);
+            crate::mirror::Answer::Body { body, fetched_at, current } => {
+                let expires_at = fetched_at + class.lifetime();
+                let stale_since = (!current && expires_at <= now).then_some(expires_at);
+                let fetched = Fetched { body: Arc::from(body), fetched_at, stale_since };
+                if current {
+                    self.note(&fetched);
+                    return Ok(fetched);
+                }
+                copied = Some(fetched);
             }
             crate::mirror::Answer::Missing(what) => return Err(Error::NotFound(what)),
             crate::mirror::Answer::Failed(error) => return Err(error),
             crate::mirror::Answer::Pass => {}
         }
         let cached = self.shared.store.get(self.runtime.id(), &key).await?;
-        let now = mediarr_db::now();
-        if let Some(row) = &cached
-            && self.mode == Mode::Normal
-            && row.expires_at > now
-        {
-            self.shared.store.used(row).await?;
-            return self.served(row, None);
+        let in_copy = copied.is_some();
+        // The source may have said something else since the copy was written, which notes its
+        // times in whole seconds.
+        let second = chrono::TimeDelta::seconds(1);
+        copied = copied
+            .filter(|copied| cached.as_ref().is_none_or(|row| row.validated_at < copied.fetched_at + second));
+        if self.mode == Mode::Normal {
+            if let Some(fetched) = copied.take_if(|copied| copied.stale_since.is_none()) {
+                self.note(&fetched);
+                return Ok(fetched);
+            }
+            if let Some(row) = &cached
+                && row.expires_at > now
+            {
+                self.shared.store.used(row).await?;
+                return self.served(row, None);
+            }
         }
-        match self.ask_provider(class, &ask, &key, cached.as_ref()).await {
+        // The same question from the same user of the provider is put to it once.
+        let name = format!(
+            "{}\n{}\n{key}\n{:?}{:?}{:?}",
+            self.runtime.id(),
+            self.background,
+            ask.secret_query,
+            ask.secret_headers,
+            ask.user_headers
+        );
+        let question = async {
+            let answer = self.ask_provider(class, &ask, &key, cached.as_ref()).await;
+            if let Ok(fetched) = &answer {
+                self.shared.copies.keep(self.runtime.id(), &key, &fetched.body).await;
+            }
+            answer
+        };
+        match self.shared.asking.ask(name, question).await {
             Ok(fetched) => {
                 self.note(&fetched);
-                self.shared.copies.keep(self.runtime.id(), &key, &fetched.body).await;
                 Ok(fetched)
             }
-            Err(Error::NotFound(what)) => Err(Error::NotFound(what)),
-            Err(error) => {
+            Err(Unanswered::TurnedDown(error) | Unanswered::Unasked(error @ Error::NotFound(_))) => {
+                Err(error)
+            }
+            // A refresh is to say what became of the question, not what was answered before.
+            Err(Unanswered::Unasked(error)) if self.background => Err(error),
+            Err(Unanswered::Unasked(error)) => {
                 let unanswered = matches!(
                     error,
                     Error::RateLimited { .. } | Error::Unreachable { .. } | Error::Unexpected { .. }
                 );
-                match cached {
-                    // The provider cannot be asked: what it said last is better than nothing.
-                    Some(row) if unanswered => {
+                // The local copy is there for good, whatever became of the key.
+                let unanswered = unanswered
+                    || (in_copy && matches!(error, Error::NoKey { .. } | Error::KeyRejected { .. }));
+                // The provider cannot be asked: what it said last is better than nothing.
+                match (copied, cached) {
+                    (Some(fetched), _) if unanswered => {
+                        self.note(&fetched);
+                        Ok(fetched)
+                    }
+                    (None, Some(row)) if unanswered => {
+                        self.shared.store.used(&row).await?;
                         let since = (row.expires_at <= now).then_some(row.expires_at);
                         self.served(&row, since)
                     }
@@ -665,14 +819,17 @@ impl Session {
         ask: &Ask,
         key: &str,
         cached: Option<&cache::Model>,
-    ) -> Result<Fetched> {
+    ) -> std::result::Result<Fetched, Unanswered> {
+        if self.mode != Mode::Probe && self.runtime.key_rests() {
+            return Err(Error::KeyRejected { provider: self.name() }.into());
+        }
         let patience =
             Duration::from_secs(self.shared.settings.get::<MetadataSettings>().longest_wait_seconds);
         let mut renewed = false;
         for attempt in 0..3 {
             let signed = self.runtime.provider.sign(self, ask.clone()).await?;
             self.wait(patience).await?;
-            let mut request = self.request(Request::get(signed.url.as_str()), &signed)?;
+            let mut request = self.request(Self::question(&signed), &signed)?;
             if let Some(row) = cached.filter(|row| row.found) {
                 if let Some(etag) = &row.etag {
                     request =
@@ -692,17 +849,18 @@ impl Session {
                         detail: self.runtime.redact(&error.to_string()),
                     };
                     self.shared.failed(&self.runtime, &error).await;
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
             let status = response.status();
             let header = |name: &str| {
                 response.headers().get(name).and_then(|value| value.to_str().ok()).map(str::to_string)
             };
+            let retry_after = header("retry-after").and_then(|value| retry_after(&value));
             if status == StatusCode::NOT_MODIFIED
                 && let Some(row) = cached
             {
-                self.shared.store.confirm(row.id, class.lifetime()).await?;
+                self.shared.store.confirm(row.id, class.lifetime(), !self.background).await?;
                 self.shared.succeeded(&self.runtime).await;
                 return Ok(Fetched {
                     body: Arc::from(row.body.as_str()),
@@ -713,6 +871,10 @@ impl Session {
             if status.is_success() {
                 let (etag, last_modified) = (header("etag"), header("last-modified"));
                 let body = self.body(response).await?;
+                if let Err(error) = self.readable(ask, body.as_bytes()) {
+                    self.shared.failed(&self.runtime, &error).await;
+                    return Err(error.into());
+                }
                 let fetched_at = self
                     .shared
                     .store
@@ -725,6 +887,7 @@ impl Session {
                         etag,
                         last_modified,
                         lifetime: class.lifetime(),
+                        used: !self.background,
                     })
                     .await?;
                 self.shared.succeeded(&self.runtime).await;
@@ -742,26 +905,23 @@ impl Session {
                         etag: None,
                         last_modified: None,
                         lifetime: class.lifetime_of_absence(),
+                        used: !self.background,
                     })
                     .await?;
                 // The provider answered; that it has nothing is not a failure of the provider.
                 self.shared.succeeded(&self.runtime).await;
-                return Err(Error::NotFound(format!("{key} at {}", self.name())));
+                return Err(Error::NotFound(format!("{key} at {}", self.name())).into());
             }
             if status == StatusCode::UNAUTHORIZED && !ask.user_headers.is_empty() {
                 // The user's own token was refused, which says nothing of the provider's key.
-                return Err(self.unexpected("it refused the access token of the account"));
+                let error = self.unexpected("it refused the access token of the account");
+                return Err(Unanswered::TurnedDown(error));
             }
-            if status == StatusCode::UNAUTHORIZED {
-                if !renewed && self.runtime.provider.renew(self).await {
-                    renewed = true;
-                    continue;
-                }
-                let error = Error::KeyRejected { provider: self.name() };
-                self.shared.failed(&self.runtime, &error).await;
-                return Err(error);
+            // A sign-in that failed has noted why; only one that was refused is about the key.
+            if status == StatusCode::UNAUTHORIZED && !renewed && self.runtime.provider.renew(self).await? {
+                renewed = true;
+                continue;
             }
-            let retry_after = header("retry-after").and_then(|value| retry_after(&value));
             if status == StatusCode::TOO_MANY_REQUESTS
                 || (status == StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
             {
@@ -772,24 +932,97 @@ impl Session {
                 }
                 let error = Error::RateLimited { provider: self.name(), retry_after };
                 self.shared.failed(&self.runtime, &error).await;
-                return Err(error);
+                return Err(error.into());
             }
-            let error = self.unexpected(format!("it answered {status}"));
-            self.shared.failed(&self.runtime, &error).await;
-            return Err(error);
+            let turned_down = self.turned_down(response, renewed).await;
+            if let Unanswered::Unasked(error) = &turned_down {
+                self.shared.failed(&self.runtime, error).await;
+            }
+            return Err(turned_down);
         }
         let error = Error::RateLimited { provider: self.name(), retry_after: UNSAID_RETRY };
         self.shared.failed(&self.runtime, &error).await;
-        Err(error)
+        Err(error.into())
     }
 
-    /// Waits for the provider's rate limit, or says how long it would have been.
+    /// Whether an answer with status 200 is one that can be used: a protection service or a
+    /// maintenance page answers with that status too, and must not take the place of what
+    /// the provider said before.
+    fn readable(&self, ask: &Ask, body: &[u8]) -> Result<()> {
+        if ask.accept == "application/json"
+            && let Err(error) = serde_json::from_slice::<serde::de::IgnoredAny>(body)
+        {
+            return Err(self.unexpected(format!("the answer is not JSON: {error}")));
+        }
+        match self.runtime.provider.unusable_answer(body) {
+            Some(why) => Err(self.unexpected(why)),
+            None => Ok(()),
+        }
+    }
+
+    /// What an answer that is none comes to: a refused key, a key that is used up, one
+    /// question the provider does not answer, something it was not given, or trouble at the
+    /// provider. `renewed` says that
+    /// the provider has just taken the key in exchange for a new token.
+    async fn turned_down(&self, response: mediarr_http::Response, renewed: bool) -> Unanswered {
+        let status = response.status();
+        let body = if status.is_client_error() {
+            self.body(response).await.unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let error = match self.runtime.provider.refusal(status, &body) {
+            Some(Refusal::Question(why)) => {
+                return Unanswered::TurnedDown(self.unexpected(format!("it does not answer this: {why}")));
+            }
+            Some(Refusal::UsedUp(rest)) => {
+                // That is said of the key, not of the address the questions come from: another
+                // key is asked with at once.
+                self.runtime.change(|state| state.used_up_until = Some(Instant::now() + rest));
+                Error::RateLimited { provider: self.name(), retry_after: rest }
+            }
+            Some(Refusal::Key) => Error::KeyRejected { provider: self.name() },
+            Some(Refusal::Incomplete(what)) => self.unexpected(what),
+            None if status == StatusCode::UNAUTHORIZED && !renewed => {
+                Error::KeyRejected { provider: self.name() }
+            }
+            None => self.unexpected(format!("it answered {status}")),
+        };
+        Unanswered::Unasked(error)
+    }
+
+    /// Waits for the provider's rate limit, or says how long it would have been. A key that is
+    /// used up is not waited for.
     pub(crate) async fn wait(&self, patience: Duration) -> Result<()> {
-        self.runtime
-            .limiter
-            .acquire(patience)
-            .await
-            .map_err(|retry_after| Error::RateLimited { provider: self.name(), retry_after })
+        let limited = |retry_after| Error::RateLimited { provider: self.name(), retry_after };
+        let used_up = || match self.runtime.state().used_up_for() {
+            Some(rest) if self.mode != Mode::Probe => Err(limited(rest)),
+            _ => Ok(()),
+        };
+        used_up()?;
+        self.runtime.limiter.acquire(patience).await.map_err(limited)?;
+        // Those who asked in the meantime may have used it up.
+        used_up()
+    }
+
+    /// The bare request of a question: a GET, or a POST when it has a form. The form is packed,
+    /// because what is asked this way is long.
+    fn question(signed: &Ask) -> mediarr_http::Result<Request> {
+        if signed.form.is_empty() {
+            return Request::get(signed.url.as_str());
+        }
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&signed.form)
+            .extend_pairs(&signed.secret_query)
+            .finish();
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let body = packed
+            .write_all(form.as_bytes())
+            .and_then(|()| packed.finish())
+            .map_err(|error| mediarr_http::Error::Encode(error.to_string()))?;
+        Request::post(signed.url.as_str())?
+            .body("application/x-www-form-urlencoded", body)?
+            .header("content-encoding", "gzip")
     }
 
     /// Puts the common headers and the signature on a request.
@@ -797,7 +1030,7 @@ impl Session {
         let mut request = request
             .map_err(|error| self.unexpected(error.to_string()))?
             .timeout(mediarr_http::api_request_timeout(TIMEOUT));
-        if !signed.secret_query.is_empty() {
+        if !signed.secret_query.is_empty() && signed.form.is_empty() {
             request = request.query(&signed.secret_query);
         }
         let (agent, contact_missing) = self.shared.user_agent(&self.runtime);
@@ -870,7 +1103,8 @@ impl Session {
 
     /// One GET for a local copy: within the provider's rate limit, signed when `sign` is
     /// set, and neither read from nor written to the cache. A refusal to go faster is waited
-    /// out; a connection that fails is tried a few times. The body as it came.
+    /// out; a connection that fails or a server error is tried a few times. The body as it came,
+    /// when it is of the kind asked for.
     pub(crate) async fn fetch_raw(&self, ask: &Ask, sign: bool) -> Result<Vec<u8>> {
         let covered = self.runtime.provider.info().hosts.iter().any(|host| host.covers(ask.host()));
         if !covered || ask.url.scheme() != "https" {
@@ -882,8 +1116,7 @@ impl Session {
                 if sign { self.runtime.provider.sign(self, ask.clone()).await? } else { ask.clone() };
             self.wait(Duration::from_secs(120)).await?;
             // TMDB's lists of every title are large; they get the time they need.
-            let request =
-                self.request(Request::get(signed.url.as_str()), &signed)?.timeout(Duration::from_secs(900));
+            let request = self.request(Self::question(&signed), &signed)?.timeout(Duration::from_secs(900));
             let response = match self.shared.http.execute(request).await {
                 Ok(response) => response,
                 Err(error) => {
@@ -900,13 +1133,12 @@ impl Session {
             };
             let status = response.status();
             if status.is_success() {
-                return self.bytes(response, LARGEST_COPY_BODY).await;
+                let bytes = self.bytes(response, LARGEST_COPY_BODY).await?;
+                self.readable(ask, &bytes)?;
+                return Ok(bytes);
             }
             if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
                 return Err(Error::NotFound(format!("{} at {}", ask.key(), self.name())));
-            }
-            if status == StatusCode::UNAUTHORIZED {
-                return Err(Error::KeyRejected { provider: self.name() });
             }
             let retry_after = response
                 .headers()
@@ -918,12 +1150,18 @@ impl Session {
                 if failures >= 6 {
                     return Err(self.unexpected(format!("it answered {status}")));
                 }
-                let wait = retry_after.unwrap_or(UNSAID_RETRY * failures);
-                self.runtime.limiter.hold(wait);
+                let wait = retry_after.unwrap_or(UNSAID_RETRY * failures).min(LONGEST_COPY_WAIT);
+                // Only a provider that asks for quiet is left alone by everybody: a server
+                // error can be about this one title while the next is answered at once.
+                if status == StatusCode::TOO_MANY_REQUESTS
+                    || (status == StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some())
+                {
+                    self.runtime.limiter.hold(wait);
+                }
                 tokio::time::sleep(wait).await;
                 continue;
             }
-            return Err(self.unexpected(format!("it answered {status}")));
+            return Err(self.turned_down(response, false).await.into());
         }
     }
 
@@ -1001,7 +1239,7 @@ impl Session {
 }
 
 /// The time a `Retry-After` header asks for: a number of seconds, or a date.
-fn retry_after(value: &str) -> Option<Duration> {
+pub(crate) fn retry_after(value: &str) -> Option<Duration> {
     let value = value.trim();
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));

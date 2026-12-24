@@ -5,7 +5,7 @@ use std::sync::Arc;
 use mediarr_core::health::{HealthCheck, HealthIssue, Level};
 
 use crate::fetch::PROVIDER_EVENT;
-use crate::gateway::{Gateway, SOURCE_EVENT};
+use crate::gateway::{CACHE_EVENT, Gateway, SOURCE_EVENT};
 
 const TRIGGERS: [&str; 3] = [PROVIDER_EVENT, SOURCE_EVENT, "settings/metadata"];
 
@@ -67,6 +67,73 @@ impl HealthCheck for NoUsableProviderCheck {
                 )
             })
             .collect()
+    }
+}
+
+/// Series of the library stay as they are, because the provider they come from has no key.
+#[derive(Debug)]
+pub struct SeriesWithoutKeyCheck(pub Arc<Gateway>);
+
+#[async_trait::async_trait]
+impl HealthCheck for SeriesWithoutKeyCheck {
+    fn name(&self) -> &'static str {
+        "MetadataSeriesWithoutKey"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        TRIGGERS.to_vec()
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let lacking = match self.0.series_without_key().await {
+            Ok(lacking) => lacking,
+            Err(error) => {
+                tracing::warn!(%error, "the series whose provider has no key could not be counted");
+                return Vec::new();
+            }
+        };
+        lacking
+            .into_iter()
+            .map(|(name, count)| {
+                let which = match count {
+                    1 => "One series takes its seasons and episodes".to_string(),
+                    _ => format!("{count} series take their seasons and episodes"),
+                };
+                HealthIssue::new(
+                    Level::Warning,
+                    format!(
+                        "{which} from {name}, which needs a key, and none is set. Nothing about them is read again until there is one, because other providers number seasons and episodes in their own way. Enter a key for {name} in the metadata settings."
+                    ),
+                )
+            })
+            .collect()
+    }
+}
+
+/// The pictures in use do not fit into the room they are given.
+#[derive(Debug)]
+pub struct PictureRoomCheck(pub Arc<Gateway>);
+
+#[async_trait::async_trait]
+impl HealthCheck for PictureRoomCheck {
+    fn name(&self) -> &'static str {
+        "MetadataPictureRoom"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec![CACHE_EVENT, "settings/metadata"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let issue = |allowed: u32| {
+            HealthIssue::new(
+                Level::Notice,
+                format!(
+                    "The pictures of the library need more room than the {allowed} MB they are given, so pictures seen in the last days were removed and have to be fetched again. Raise \"Most megabytes of pictures\" in the metadata settings."
+                ),
+            )
+        };
+        self.0.pictures_out_of_room().map(issue).into_iter().collect()
     }
 }
 

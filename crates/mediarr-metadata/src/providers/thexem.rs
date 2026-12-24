@@ -48,6 +48,15 @@ fn data(answer: Value) -> Result<Option<Value>> {
     Ok(answer.get("data").cloned())
 }
 
+/// A list TheXEM keeps for everybody is not one a series can be missing from: without it,
+/// nothing is known about the numbering.
+fn failed(error: Error) -> Error {
+    match error {
+        Error::NotFound(what) => Error::unexpected(INFO.name, format!("it has no {what}")),
+        other => other,
+    }
+}
+
 /// The request for the list of series TheXEM has numbering for.
 pub(crate) fn havemap_ask() -> Result<Ask> {
     Ok(Ask::get(API, &["havemap"])?.query("origin", "tvdb"))
@@ -70,13 +79,23 @@ pub(crate) fn mapped_ids(answer: Value) -> Result<Vec<String>> {
 }
 
 async fn mapped(session: &Session) -> Result<Vec<String>> {
-    mapped_ids(session.json(Class::SceneMapping, havemap_ask()?).await?)
+    mapped_ids(session.json(Class::SceneMapping, havemap_ask()?).await.map_err(failed)?)
 }
 
 #[async_trait::async_trait]
 impl Provider for TheXem {
     fn info(&self) -> &Info {
         &INFO
+    }
+
+    /// A failure TheXEM reports, other than that it does not map a series, comes with status
+    /// 200.
+    fn unusable_answer(&self, body: &[u8]) -> Option<String> {
+        let answer = serde_json::from_slice(body).ok()?;
+        match data(answer) {
+            Err(Error::Unexpected { detail, .. }) => Some(detail),
+            _ => None,
+        }
     }
 
     async fn test(&self, session: &Session) -> Result<String> {
@@ -101,7 +120,8 @@ impl SceneMappings for TheXem {
         if !mapped(session).await?.contains(&id) {
             return Ok(Vec::new());
         }
-        let Some(listed) = data(session.json(Class::SceneMapping, all_ask(&id)?).await?)? else {
+        let found = session.json(Class::SceneMapping, all_ask(&id)?).await.map_err(failed)?;
+        let Some(listed) = data(found)? else {
             return Ok(Vec::new());
         };
         Ok(listed
@@ -125,7 +145,8 @@ impl SceneMappings for TheXem {
     /// The names TheXEM lists for the series, each with the season it is used for.
     async fn scene_names(&self, session: &Session, id: &str) -> Result<Vec<SceneName>> {
         let id = number_id("TVDB", id)?;
-        let Some(all) = data(session.json(Class::SceneMapping, names_ask()?).await?)? else {
+        let found = session.json(Class::SceneMapping, names_ask()?).await.map_err(failed)?;
+        let Some(all) = data(found)? else {
             return Ok(Vec::new());
         };
         let mut names = Vec::new();

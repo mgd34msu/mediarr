@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use mediarr_http::StatusCode;
 use serde_json::Value;
 
 use super::text;
@@ -15,10 +16,14 @@ use crate::error::{Error, Result};
 use crate::fetch::{Ask, Session};
 use crate::limiter::Limit;
 use crate::needs::Kind;
-use crate::provider::{Credential, Host, Info, Provider};
+use crate::provider::{Credential, Host, Info, Provider, Refusal};
 
 pub(crate) const API: &str = "https://www.omdbapi.com/";
 pub(crate) const ID: &str = "omdb";
+
+/// How long OMDb is left alone once the requests of the day are used up. It does not say when
+/// it counts afresh, so it is tried now and then.
+const USED_UP_REST: Duration = Duration::from_secs(3600);
 
 static INFO: Info = Info {
     id: ID,
@@ -108,6 +113,13 @@ impl Provider for Omdb {
 
     async fn sign(&self, session: &Session, ask: Ask) -> Result<Ask> {
         Ok(ask.secret_query("apikey", &session.key("apiKey")?))
+    }
+
+    /// A key that has had its requests of the day is answered like one OMDb does not know, but
+    /// for the message.
+    fn refusal(&self, status: StatusCode, body: &str) -> Option<Refusal> {
+        (status.is_client_error() && body.to_ascii_lowercase().contains("limit reached"))
+            .then_some(Refusal::UsedUp(USED_UP_REST))
     }
 
     async fn test(&self, session: &Session) -> Result<String> {

@@ -22,6 +22,10 @@
 //! comes by the user's credentials, which it adds to a request in [`Provider::sign`] and
 //! nowhere else, so that nothing identifying the user is ever part of a cache key.
 
+use std::time::Duration;
+
+use mediarr_http::StatusCode;
+
 use crate::discover::{
     CollectionDetail, DiscoverCatalog, DiscoverCompany, DiscoverKeyword, DiscoverMedia, DiscoverOption,
     DiscoverPage, DiscoverQuery, PersonDetail,
@@ -42,7 +46,8 @@ pub struct Host {
     pub subdomains: bool,
     /// Only paths under this prefix; empty for the whole host.
     pub path: &'static str,
-    /// The one path a key is exchanged for a token at, with a POST.
+    /// The one path something is posted to: where a key is exchanged for a token, or where a
+    /// question is asked that is too long to be an address.
     pub login: Option<&'static str>,
     /// Pictures are served from this host.
     pub images: bool,
@@ -138,6 +143,22 @@ pub struct Query {
     pub limit: usize,
 }
 
+/// Why a provider turned a request down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// It does not accept the user's key.
+    Key,
+    /// The key is good and has been used as often as it may be; it is worth trying again after
+    /// this long.
+    UsedUp(Duration),
+    /// It does not answer this one question, for the reason it gives. Its key and every other
+    /// question are not concerned.
+    Question(String),
+    /// It wants something the user has not given it, which this says. The key that is set is
+    /// not refused, and the provider shows as failing until it has what it wants.
+    Incomplete(String),
+}
+
 #[async_trait::async_trait]
 pub trait Provider: Send + Sync + 'static {
     fn info(&self) -> &Info;
@@ -148,10 +169,24 @@ pub trait Provider: Send + Sync + 'static {
         Ok(ask)
     }
 
-    /// Called when the provider refused a signed request. Returns true when the provider
-    /// has got itself a new token and the request is worth sending once more.
-    async fn renew(&self, _session: &Session) -> bool {
-        false
+    /// Called when the provider refused a signed request. True when it has got itself a new
+    /// token and the request is worth sending once more, false when it has no tokens. An
+    /// error says why there is no new token: only `Error::KeyRejected` means that the key is
+    /// not accepted, a sign-in that could not be reached says nothing about it.
+    async fn renew(&self, _session: &Session) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// What the provider means by turning a request down, from the status and the body of its
+    /// answer. None when it says nothing beyond the status; a 401 is then about the key.
+    fn refusal(&self, _status: StatusCode, _body: &str) -> Option<Refusal> {
+        None
+    }
+
+    /// Why the body of an answer with status 200 cannot be used, when the provider can tell.
+    /// Such an answer is not kept, and what was kept before stays.
+    fn unusable_answer(&self, _body: &[u8]) -> Option<String> {
+        None
     }
 
     /// Asks the provider for something small to see that it answers and accepts the user's

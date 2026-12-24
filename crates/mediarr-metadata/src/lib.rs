@@ -37,6 +37,7 @@ pub mod migrations;
 pub mod mirror;
 pub mod model;
 pub mod needs;
+mod pending;
 pub mod provider;
 pub mod providers;
 pub mod settings;
@@ -55,7 +56,7 @@ pub use gateway::{Gateway, MediaType, Parts};
 pub use needs::{Kind, Needs};
 
 /// Registers the hosts of `providers` with the outbound HTTP gate as web content: read
-/// only, each under its path, and the one sign-in a provider needs.
+/// only, each under its path, and the one path a provider may be posted to.
 pub fn register_hosts(
     policy: &mut Policy,
     providers: &[Arc<dyn provider::Provider>],
@@ -145,14 +146,17 @@ impl Extension for Metadata {
         mirror::follow_settings(core);
         core.health().register(Arc::new(mirror::CopyBehindCheck(gateway.clone())));
         core.housekeeping().register(Arc::new(tasks::CacheJob(gateway.clone())));
-        // Answers past their time are asked for again in the background, so that what the
-        // library shows stays current and is there when a provider cannot be reached.
+        // Answers past their time that were used lately are asked for again in the background,
+        // so that what the library shows stays current and is there when a provider cannot be
+        // reached.
         core.scheduler().register(
             TaskDefinition::every(tasks::REFRESH, Duration::from_secs(12 * 3600))
                 .min(Duration::from_secs(3600)),
         )?;
         core.health().register(Arc::new(health::KeyRejectedCheck(gateway.clone())));
         core.health().register(Arc::new(health::NoUsableProviderCheck(gateway.clone())));
+        core.health().register(Arc::new(health::SeriesWithoutKeyCheck(gateway.clone())));
+        core.health().register(Arc::new(health::PictureRoomCheck(gateway.clone())));
         core.health().register(Arc::new(health::ContactMissingCheck(gateway.clone())));
         core.provide(gateway);
         Ok(())

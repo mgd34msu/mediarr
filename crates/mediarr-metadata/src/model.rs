@@ -108,7 +108,7 @@ pub enum Outcome {
     Unreachable,
     /// The provider cannot be asked with the identifiers that are known.
     NoIdentifier,
-    /// An earlier provider had answered and this one was not needed.
+    /// The provider was not needed, or the user took it out of the order.
     #[default]
     NotAsked,
 }
@@ -173,6 +173,11 @@ pub struct AlternateTitle {
 #[serde(rename_all = "camelCase")]
 pub struct Translation {
     pub language: String,
+    /// ISO 3166 code of the country the language is of, where a provider tells variants apart:
+    /// Portuguese of Brazil and of Portugal.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub region: Option<String>,
     #[schema(required = true)]
     pub title: Option<String>,
     #[schema(required = true)]
