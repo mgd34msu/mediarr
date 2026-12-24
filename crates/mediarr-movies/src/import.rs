@@ -39,7 +39,8 @@ impl MediaImport for MovieImport {
     }
 
     /// Upstream's `ParsingService.GetMovie`: by the TMDB or IMDb id the name carries, else by
-    /// its title (or any other name of the movie) and year.
+    /// its title (or any other name of the movie) and year. The year has to be the film's own:
+    /// taken for one from the year before or after, a namesake would replace that one's file.
     fn find_title(&self, titles: &[Title], parsed: &ParsedRelease) -> Option<i64> {
         let movie = parsed.movie.as_ref()?;
         if let Some(tmdb) = movie.tmdb_id.filter(|t| *t > 0) {
@@ -54,28 +55,17 @@ impl MediaImport for MovieImport {
         {
             return Some(found.id);
         }
+        let year = movie.year.filter(|y| *y > 0);
         for name in &movie.titles {
             let clean = clean_title_for(ReleaseKind::Movie, name);
             if clean.is_empty() {
                 continue;
             }
-            let fitting: Vec<&Title> = titles
-                .iter()
-                .filter(|t| data::names_of(t).iter().any(|n| clean_title_for(ReleaseKind::Movie, n) == clean))
-                .filter(|t| match (movie.year, t.year) {
-                    (Some(y), Some(ty)) if y > 0 => (y - ty).abs() <= 1,
-                    _ => true,
-                })
-                .collect();
-            match fitting.as_slice() {
-                [one] => return Some(one.id),
-                [] => continue,
-                many => {
-                    // More than one remake: the exact year decides.
-                    if let Some(exact) = many.iter().find(|t| movie.year.is_some() && t.year == movie.year) {
-                        return Some(exact.id);
-                    }
-                }
+            let mut fitting = titles.iter().filter(|t| year.is_none() || t.year == year).filter(|t| {
+                data::names_of(t).iter().any(|n| clean_title_for(ReleaseKind::Movie, n) == clean)
+            });
+            if let (Some(one), None) = (fitting.next(), fitting.next()) {
+                return Some(one.id);
             }
         }
         None

@@ -240,7 +240,9 @@ impl Downloads {
         let Some(download_id) = self.download_for_another(stored, release, target).await else {
             return Ok(None);
         };
-        let under_way = client.items().await.unwrap_or_default().into_iter().any(|item| {
+        // It can be filed under another category than the one it was sent with.
+        let listed = client.items_and(std::slice::from_ref(&download_id)).await.unwrap_or_default();
+        let under_way = listed.into_iter().any(|item| {
             item.download_id.eq_ignore_ascii_case(&download_id)
                 && !matches!(item.status, ItemStatus::Completed | ItemStatus::Failed)
                 && !item.is_encrypted
