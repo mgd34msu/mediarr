@@ -10,7 +10,6 @@ use mediarr_core::media::library::Title;
 use mediarr_core::paging::{MAX_PAGE_SIZE, Paging};
 use mediarr_core::{Core, Error, Result};
 use mediarr_downloads::Downloads;
-use mediarr_downloads::model::Protocol;
 use mediarr_downloads::tracking::QueueItem;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::original_language_of;
@@ -247,19 +246,20 @@ impl Pipeline {
         }
     }
 
-    /// Whether the download client still needs the files of a download: a torrent is seeded.
+    /// Whether the download client still needs the files of a download, as it says itself. Of one
+    /// it no longer has, those of a torrent stay.
     async fn source_must_stay(
         &self,
         grab: Option<&crate::local::GrabInfo>,
         download_id: Option<&str>,
     ) -> bool {
-        match (grab, download_id) {
-            (Some(grab), _) => grab.protocol.as_deref() == Some("torrent"),
-            (None, Some(id)) => {
-                self.tracked_download(id).await.is_some_and(|item| item.protocol == Protocol::Torrent)
-            }
-            (None, None) => false,
+        if let Some(id) = download_id
+            && let Some(downloads) = self.core().service::<Downloads>()
+            && let Some(can_move) = downloads.can_move_files(id).await
+        {
+            return !can_move;
         }
+        grab.is_some_and(|grab| grab.protocol.as_deref() == Some("torrent"))
     }
 
     /// The download not yet finished with whose folder a file lies in, for one imported by
