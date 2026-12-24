@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
-use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::commands::{CommandContext, Priority, Trigger};
 use mediarr_core::files::TitleStats;
 use mediarr_core::media::library::AddFromSource;
 use mediarr_core::{Core, Error, Result};
@@ -627,7 +627,7 @@ impl Collections {
 
     /// Refreshes every collection (upstream's `RefreshCollections`) and forgets those no film
     /// of the library belongs to any more (upstream's `CleanupOrphanedCollections`).
-    pub async fn refresh_all(&self) -> Result<String> {
+    pub async fn refresh_all(&self, ctx: &CommandContext) -> Result<String> {
         let removed = self.remove_orphaned().await?;
         let known: HashSet<i64> = entity::Entity::find()
             .select_only()
@@ -645,7 +645,13 @@ impl Collections {
         }
         let rows = entity::Entity::find().all(self.core.db().conn()).await?;
         let mut refreshed = 0;
-        for row in rows {
+        for (index, row) in rows.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            if index > 0 && index.is_multiple_of(10) {
+                ctx.progress(format!("Refreshing collections, {index} of {} done", rows.len())).await;
+            }
             match self.refresh(row.id).await {
                 Ok(_) => refreshed += 1,
                 Err(error) => {

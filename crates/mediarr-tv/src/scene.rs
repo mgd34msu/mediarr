@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use mediarr_core::commands::CommandContext;
 use mediarr_core::media::library::{ItemChange, TitleChange};
 use mediarr_core::{Core, Error, Result};
 use mediarr_metadata::Gateway;
@@ -59,10 +60,17 @@ fn gateway(core: &Core) -> Result<std::sync::Arc<Gateway>> {
 }
 
 /// Reads the scene mappings of every series again (upstream's `UpdateSceneMappingCommand`).
-pub async fn update_all(core: &Core) -> Result<String> {
+pub async fn update_all(ctx: &CommandContext, core: &Core) -> Result<String> {
     let mut updated = 0;
     let mut failed = 0;
-    for title_id in core.library().title_ids(MEDIA_TYPE).await? {
+    let ids = core.library().title_ids(MEDIA_TYPE).await?;
+    for (index, &title_id) in ids.iter().enumerate() {
+        if ctx.is_cancelled() {
+            break;
+        }
+        if index > 0 && index.is_multiple_of(10) {
+            ctx.progress(format!("Reading scene mappings, {index} of {} series done", ids.len())).await;
+        }
         match update_title(core, title_id).await {
             Ok(true) => updated += 1,
             Ok(false) => {}

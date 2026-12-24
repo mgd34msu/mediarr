@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use mediarr_core::announce::Body;
-use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::commands::{CommandContext, Priority, Trigger};
 use mediarr_core::media::library::{
     AddFromSource, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail, VersionChange,
 };
@@ -582,11 +582,18 @@ impl MovieService {
 
     /// Refreshes the films that are due (upstream's `ShouldRefreshMovie`): recent and coming
     /// films every twelve hours, the rest once a week; all of them when `force` is set.
-    pub async fn refresh_due(&self, force: bool, trigger: Trigger) -> Result<String> {
+    pub async fn refresh_due(&self, force: bool, ctx: &CommandContext) -> Result<String> {
         let now = Utc::now();
         let mut refreshed = 0;
         let mut failed = 0;
-        for title in self.core.library().all_titles(MEDIA_TYPE).await? {
+        let titles = self.core.library().all_titles(MEDIA_TYPE).await?;
+        for (index, title) in titles.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            if index > 0 && index.is_multiple_of(10) {
+                ctx.progress(format!("Refreshing movies, {index} of {} looked at", titles.len())).await;
+            }
             // Not when the title last changed: a tag or the monitored switch changes it too.
             let age = now - data::last_sync(&title.data).unwrap_or(title.added_at);
             let recent =
@@ -596,7 +603,7 @@ impl MovieService {
             if !due {
                 continue;
             }
-            match self.refresh(title.id, trigger).await {
+            match self.refresh(title.id, ctx.trigger).await {
                 Ok(_) => refreshed += 1,
                 Err(error) => {
                     failed += 1;

@@ -11,7 +11,7 @@ use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::announce::{Body, DeleteReason};
-use mediarr_core::commands::{Priority, Trigger};
+use mediarr_core::commands::{CommandContext, Priority, Trigger};
 use mediarr_core::media::library::{
     AddFromSource, ItemChange, NewItem, NewTitle, NewVersion, Title, TitleAdder, TitleChange, TitleDetail,
     VersionChange,
@@ -1101,18 +1101,25 @@ impl SeriesService {
 
     /// Refreshes the series that are due (upstream's `ShouldRefreshSeries`); all of them when
     /// `force` is set.
-    pub async fn refresh_due(&self, force: bool, trigger: Trigger) -> Result<String> {
+    pub async fn refresh_due(&self, force: bool, ctx: &CommandContext) -> Result<String> {
         let now = Utc::now();
         let mut refreshed = 0;
         let mut failed = 0;
         let mut kept = 0;
         let mut kept_because = String::new();
         let mut tvdb_tried = false;
-        for title in self.core.library().all_titles(MEDIA_TYPE).await? {
-            if !force && !self.should_refresh(&title, now).await {
+        let titles = self.core.library().all_titles(MEDIA_TYPE).await?;
+        for (index, title) in titles.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
+            }
+            if index > 0 && index.is_multiple_of(10) {
+                ctx.progress(format!("Refreshing series, {index} of {} looked at", titles.len())).await;
+            }
+            if !force && !self.should_refresh(title, now).await {
                 continue;
             }
-            if data::numbered_by(&title).as_deref() == Some(data::TVDB) {
+            if data::numbered_by(title).as_deref() == Some(data::TVDB) {
                 // A key that was refused is tried again with one series, not with every one.
                 let reason = if tvdb_tried { self.tvdb_out_of_reach() } else { self.tvdb_left_out() };
                 if let Some(reason) = reason {
@@ -1122,7 +1129,7 @@ impl SeriesService {
                 }
                 tvdb_tried = true;
             }
-            match self.refresh(title.id, trigger).await {
+            match self.refresh(title.id, ctx.trigger).await {
                 Ok(_) => refreshed += 1,
                 Err(error) => {
                     failed += 1;

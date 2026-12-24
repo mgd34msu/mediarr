@@ -52,6 +52,45 @@ fn movie_ids_or_all(body: &Value) -> Option<Vec<i64>> {
     (!ids.is_empty()).then_some(ids)
 }
 
+/// How a command over several titles went: one that fails does not keep the others from
+/// being done.
+#[derive(Default)]
+struct Tally {
+    done: usize,
+    failed: Vec<String>,
+}
+
+impl Tally {
+    /// Notes a title that failed, by its name when the library still has it.
+    async fn failed(&mut self, core: &Core, id: i64, error: impl std::fmt::Display) {
+        let found = core.library().titles(&[id]).await.ok().and_then(|mut t| t.pop());
+        let name = found.map_or_else(|| format!("title {id}"), |title| title.name);
+        tracing::warn!(id, %error, "{name}: not done");
+        self.failed.push(format!("{name}: {error}"));
+    }
+
+    /// The closing message. With nothing done at all the command has failed.
+    fn report(self, done: String, not_done: &str) -> Outcome {
+        const NAMED: usize = 10;
+        if self.failed.is_empty() {
+            return Ok(Some(done));
+        }
+        let mut named: Vec<String> = self.failed.iter().take(NAMED).cloned().collect();
+        if self.failed.len() > NAMED {
+            named.push(format!("and {} more", self.failed.len() - NAMED));
+        }
+        let message = format!("{done}. {not_done}: {}", named.join("; "));
+        if self.done == 0 { Err(message) } else { Ok(Some(message)) }
+    }
+}
+
+/// Shows how far a command over many titles is, every `every` of them.
+async fn progress(ctx: &CommandContext, doing: &str, done: usize, of: usize, every: usize) {
+    if done > 0 && done.is_multiple_of(every) {
+        ctx.progress(format!("{doing}, {done} of {of} done")).await;
+    }
+}
+
 /// Every command of the module.
 pub fn all(core: &Core, movies: &Arc<MovieService>) -> Vec<Arc<dyn CommandHandler>> {
     vec![
@@ -84,15 +123,24 @@ impl CommandHandler for RefreshMovie {
     async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         match movie_ids_or_all(&body) {
             Some(ids) => {
-                for id in &ids {
-                    self.0.refresh(*id, ctx.trigger).await.map_err(|e| e.to_string())?;
+                let mut tally = Tally::default();
+                for (index, id) in ids.iter().enumerate() {
+                    if ctx.is_cancelled() {
+                        break;
+                    }
+                    progress(ctx, "Refreshing movies", index, ids.len(), 10).await;
+                    match self.0.refresh(*id, ctx.trigger).await {
+                        Ok(_) => tally.done += 1,
+                        Err(error) => tally.failed(self.0.core(), *id, error).await,
+                    }
                 }
-                Ok(Some(format!("Refreshed {} movies", ids.len())))
+                let message = format!("Refreshed {} movies", tally.done);
+                tally.report(message, "Not refreshed")
             }
             None => {
                 let force = body.get("isNewMovie").and_then(Value::as_bool).unwrap_or(false)
                     || ctx.trigger == mediarr_core::commands::Trigger::Manual;
-                self.0.refresh_due(force, ctx.trigger).await.map(Some).map_err(|e| e.to_string())
+                self.0.refresh_due(force, ctx).await.map(Some).map_err(|e| e.to_string())
             }
         }
     }
@@ -110,26 +158,25 @@ impl CommandHandler for RescanMovie {
         true
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
-        match movie_ids_or_all(&body) {
-            Some(ids) => {
-                for id in &ids {
-                    pipeline.rescan_title(*id).await.map_err(|e| e.to_string())?;
-                }
-                Ok(Some(format!("Scanned {} movies", ids.len())))
+        let ids = match movie_ids_or_all(&body) {
+            Some(ids) => ids,
+            None => self.0.library().title_ids(MEDIA_TYPE).await.map_err(|e| e.to_string())?,
+        };
+        let mut tally = Tally::default();
+        for (index, id) in ids.iter().enumerate() {
+            if ctx.is_cancelled() {
+                break;
             }
-            None => {
-                let mut count = 0;
-                for id in self.0.library().title_ids(MEDIA_TYPE).await.map_err(|e| e.to_string())? {
-                    if let Err(error) = pipeline.rescan_title(id).await {
-                        tracing::warn!(id, %error, "a movie could not be scanned");
-                    }
-                    count += 1;
-                }
-                Ok(Some(format!("Scanned {count} movies")))
+            progress(ctx, "Scanning movies", index, ids.len(), 50).await;
+            match pipeline.rescan_title(*id).await {
+                Ok(_) => tally.done += 1,
+                Err(error) => tally.failed(&self.0, *id, error).await,
             }
         }
+        let message = format!("Scanned {} movies", tally.done);
+        tally.report(message, "Not scanned")
     }
 }
 
@@ -141,13 +188,23 @@ impl CommandHandler for RenameMovie {
         RENAME_MOVIE
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let pipeline = pipeline(&self.0)?;
         let mut count = 0;
+        let mut tally = Tally::default();
         for id in ids(&body, "movieIds", "movieId") {
-            count += pipeline.rename_files(id, &[]).await.map_err(|e| e.to_string())?;
+            if ctx.is_cancelled() {
+                break;
+            }
+            match pipeline.rename_files(id, &[]).await {
+                Ok(renamed) => {
+                    count += renamed;
+                    tally.done += 1;
+                }
+                Err(error) => tally.failed(&self.0, id, error).await,
+            }
         }
-        Ok(Some(format!("Renamed {count} files")))
+        tally.report(format!("Renamed {count} files"), "Not renamed")
     }
 }
 
@@ -380,14 +437,22 @@ impl CommandHandler for RefreshCollections {
         true
     }
 
-    async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
+    async fn run(&self, ctx: &CommandContext, body: Value) -> Outcome {
         let wanted = ids(&body, "collectionIds", "collectionId");
         if wanted.is_empty() {
-            return self.0.collections.refresh_all().await.map(Some).map_err(|e| e.to_string());
+            return self.0.collections.refresh_all(ctx).await.map(Some).map_err(|e| e.to_string());
         }
+        let mut tally = Tally::default();
         for id in &wanted {
-            self.0.collections.refresh(*id).await.map_err(|e| e.to_string())?;
+            if ctx.is_cancelled() {
+                break;
+            }
+            match self.0.collections.refresh(*id).await {
+                Ok(_) => tally.done += 1,
+                Err(error) => tally.failed.push(format!("collection {id}: {error}")),
+            }
         }
-        Ok(Some(format!("Refreshed {} collections", wanted.len())))
+        let message = format!("Refreshed {} collections", tally.done);
+        tally.report(message, "Not refreshed")
     }
 }
