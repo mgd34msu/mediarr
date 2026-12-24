@@ -79,6 +79,20 @@ pub fn role_of(relative: &str) -> FileRole {
     role_of_extension(&extension)
 }
 
+/// Where a file that was written for one media file belongs when that one is at
+/// `media_relative`: beside it, under its name. `None` for the names that stand for the folder.
+pub fn named_after(relative: &str, media_relative: &str) -> Option<String> {
+    let name = Path::new(relative.rsplit('/').next().unwrap_or(relative));
+    let extension = name.extension()?.to_string_lossy().into_owned();
+    let stem = name.file_stem()?.to_string_lossy().into_owned();
+    if stem.eq_ignore_ascii_case("movie") && matches!(extension.as_str(), "nfo" | "xml") {
+        return None;
+    }
+    let thumb = if is_image(&extension) && stem.ends_with("-thumb") { "-thumb" } else { "" };
+    let media = Path::new(media_relative).with_extension("");
+    Some(format!("{}{thumb}.{extension}", media.to_string_lossy()))
+}
+
 /// Whether a file with this extension is a picture rather than a file of text.
 pub fn is_image(extension: &str) -> bool {
     matches!(extension.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "metathumb")

@@ -22,7 +22,7 @@ use tokio::sync::Mutex;
 use utoipa::ToSchema;
 
 use crate::MetadataKind;
-use crate::consumers::{Consumer, FileRole, ImagePlan, Rendered, is_image, role_of};
+use crate::consumers::{Consumer, FileRole, ImagePlan, Rendered, is_image, named_after, role_of};
 use crate::entity::consumer as row;
 use crate::facts::{Contents, Facts, ItemFacts};
 use crate::fields::{self, Field};
@@ -143,6 +143,12 @@ pub struct ConsumerPreview {
 struct Active {
     consumer: Consumer,
     settings: Value,
+}
+
+/// Whether a writer made this file.
+fn is_written(extra: &ExtraFile) -> bool {
+    extra.kind == ExtraKind::Metadata
+        && extra.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some())
 }
 
 fn hash_of(contents: &str) -> String {
@@ -465,8 +471,12 @@ impl MetadataFiles {
         }
         let _working = inner.working.lock().await;
         let active = self.active(kind).await?;
+        // With no writer on, there is work only where one has written for a media file before.
         if active.is_empty() {
-            return Ok(());
+            let extras = inner.files.extras_of_version(version.id).await?;
+            if !extras.iter().any(|extra| is_written(extra) && extra.media_file_id.is_some()) {
+                return Ok(());
+            }
         }
         let media = inner.files.of_version(version.id).await?;
         if media.is_empty() {
@@ -477,10 +487,27 @@ impl MetadataFiles {
             tracing::info!(title = title.id, folder = %version.path, "the folder of the version is not there, so no metadata files are written");
             return Ok(());
         }
+        if !active.is_empty() {
+            self.write_files(title, version, kind, &active, &media).await?;
+        }
+        self.follow_media_files(version, &media).await
+    }
+
+    /// Writes what the writers that are on want for a version. The caller holds `working`.
+    async fn write_files(
+        &self,
+        title: &Title,
+        version: &Version,
+        kind: MetadataKind,
+        active: &[Active],
+        media: &[MediaFile],
+    ) -> Result<()> {
+        let inner = &self.inner;
+        let folder = Path::new(&version.path);
         let facts = Facts::of(title, self.tag_labels(title).await);
         // What each media file holds, for a title made of items that files hold.
         let contents = if matches!(kind, MetadataKind::Series | MetadataKind::Music) {
-            Contents::of(&inner.library.get_title(title.id).await?.items, &media)
+            Contents::of(&inner.library.get_title(title.id).await?.items, media)
         } else {
             Contents::default()
         };
@@ -488,9 +515,7 @@ impl MetadataFiles {
         // Records of files that are no longer there are forgotten, so they are written again.
         let mut kept = Vec::with_capacity(extras.len());
         for extra in extras {
-            let ours = extra.kind == ExtraKind::Metadata
-                && extra.consumer.as_deref().is_some_and(|c| Consumer::from_implementation(c).is_some());
-            if ours && !inner.fs.exists(Path::new(&extra.path)).await {
+            if is_written(&extra) && !inner.fs.exists(Path::new(&extra.path)).await {
                 inner.files.remove_extra(extra.id).await?;
             } else {
                 kept.push(extra);
@@ -500,8 +525,8 @@ impl MetadataFiles {
 
         let folder_name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut claimed: HashSet<(Consumer, String)> = HashSet::new();
-        for one in &active {
-            for file in &media {
+        for one in active {
+            for file in media {
                 let items = contents.of_file(file.id);
                 if let Err(error) = self
                     .write_metadata(title, version, one, kind, &facts, file, items, &extras, &mut claimed)
@@ -521,7 +546,7 @@ impl MetadataFiles {
                 }
             }
             if let Some(rendered) =
-                one.consumer.title_metadata(&one.settings, kind, &facts, &media, &contents)
+                one.consumer.title_metadata(&one.settings, kind, &facts, media, &contents)
                 && claimed.insert((one.consumer, rendered.relative_path.clone()))
                 && let Err(error) =
                     self.write_title_metadata(title, version, one.consumer, rendered, &extras).await
@@ -548,6 +573,43 @@ impl MetadataFiles {
                     tracing::warn!(%error, picture = %plan.url, consumer = one.consumer.name(), "a picture could not be written");
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Renames what a writer made for a media file that has another name by now, and that no
+    /// writer that is on has moved: its writer, or the option for this file, is off. Players know
+    /// these files by the name of the media file.
+    async fn follow_media_files(&self, version: &Version, media: &[MediaFile]) -> Result<()> {
+        let inner = &self.inner;
+        let extras = inner.files.extras_of_version(version.id).await?;
+        for extra in extras.iter().filter(|extra| is_written(extra)) {
+            let Some(file) = extra.media_file_id.and_then(|id| media.iter().find(|m| m.id == id)) else {
+                continue;
+            };
+            let Some(wanted) = named_after(&extra.relative_path, &file.relative_path) else { continue };
+            if wanted == extra.relative_path {
+                continue;
+            }
+            let from = Path::new(&extra.path);
+            let target = join_path(&version.path, &wanted);
+            let target = Path::new(&target);
+            let is_taken = inner.fs.symlink_metadata(target).await.is_ok()
+                && !inner.fs.is_one_place(from, target).await;
+            if is_taken || !inner.fs.exists(from).await {
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                inner.fs.create_dir_all(parent).await?;
+            }
+            if let Err(error) = inner.fs.rename(from, target).await {
+                tracing::warn!(%error, file = %extra.path, "a metadata file could not be renamed");
+                continue;
+            }
+            if let Some(clash) = extras.iter().find(|e| e.relative_path == wanted && e.id != extra.id) {
+                inner.files.remove_extra(clash.id).await?;
+            }
+            inner.files.move_extra(extra.id, &wanted).await?;
         }
         Ok(())
     }
