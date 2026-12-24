@@ -1764,7 +1764,7 @@ impl Indexers {
                 let def = self
                     .catalog()
                     .get(id)
-                    .ok_or_else(|| Error::invalid(cardigann::missing_definition(id)))?;
+                    .ok_or_else(|| Error::invalid(format!("the definition {id:?} is not available")))?;
                 let existing = indexer_row::Entity::find()
                     .filter(indexer_row::Column::Name.eq(input.name.trim()))
                     .one(self.db.conn())
