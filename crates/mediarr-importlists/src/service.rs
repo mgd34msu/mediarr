@@ -24,6 +24,7 @@ use crate::kinds::{self, Context, Implementation};
 use crate::model::{ListItem, ListKind, ListType};
 use crate::settings::ImportListSettings;
 use crate::store::{self, Checked, ListInput, ListView, Store, Stored};
+use crate::sync::{CARRIED, SCHEMES};
 
 /// The event resource of import lists.
 pub const RESOURCE: &str = "importList";
@@ -692,55 +693,74 @@ impl ImportLists {
             .map(|l| l.row.id)
             .collect();
         let items = self.inner.store.items().await?;
-        let tmdb = self.inner.library.links_of(media_type, "tmdb").await?;
-        let imdb = self.inner.library.links_of(media_type, "imdb").await?;
+        let kind = self.kind_of(media_type);
+        let primary = kind.primary();
         let excluded = self.inner.exclusions.set(media_type).await?;
-        let mut grouped: HashMap<String, ListedTitle> = HashMap::new();
-        let mut order: Vec<String> = Vec::new();
+        let mut grouped: Vec<ListedTitle> = Vec::new();
+        // The entry that holds each id, or each name of a title without one.
+        let mut known: HashMap<String, usize> = HashMap::new();
         for row in items.into_iter().filter(|i| enabled.contains(&i.list_id)) {
             let links: BTreeMap<String, String> = store::links_of(&row.links).into_iter().collect();
             // Nothing can be done with a title that could not be identified.
             if links.is_empty() {
                 continue;
             }
-            let key = links
-                .get("tmdb")
-                .map(|v| format!("tmdb:{v}"))
-                .or_else(|| links.get("imdb").map(|v| format!("imdb:{v}")))
-                .unwrap_or_else(|| format!("title:{}", row.title.to_lowercase()));
-            match grouped.get_mut(&key) {
-                Some(listed) => {
+            let mut keys: Vec<String> = SCHEMES
+                .iter()
+                .filter_map(|scheme| links.get(*scheme).map(|id| format!("{scheme}:{id}")))
+                .collect();
+            if keys.is_empty() {
+                // The year of a music list's entry is its album's, not the artist's.
+                let year = if kind == ListKind::Music { None } else { row.year };
+                keys.push(format!("title:{}:{}", row.title.to_lowercase(), year.unwrap_or(0)));
+            }
+            // Two titles that differ at the provider they are added by are two, whatever
+            // other id they share.
+            let found = keys.iter().filter_map(|key| known.get(key).copied()).find(|at| {
+                let listed = grouped[*at].links.get(primary);
+                listed.zip(links.get(primary)).is_none_or(|(a, b)| a == b)
+            });
+            let at = match found {
+                Some(at) => {
+                    let listed = &mut grouped[at];
                     if !listed.lists.contains(&row.list_id) {
                         listed.lists.push(row.list_id);
                     }
                     for (source, value) in links {
                         listed.links.entry(source).or_insert(value);
                     }
+                    at
                 }
                 None => {
-                    let found: Option<&i64> = links
-                        .get("tmdb")
-                        .and_then(|v| tmdb.get(v))
-                        .or_else(|| links.get("imdb").and_then(|v| imdb.get(v)));
-                    let title_id: Option<i64> = found.copied();
-                    order.push(key.clone());
-                    grouped.insert(
-                        key,
-                        ListedTitle {
-                            media_type: media_type.to_string(),
-                            is_excluded: excluded.contains(&links),
-                            links,
-                            title: row.title,
-                            year: row.year,
-                            lists: vec![row.list_id],
-                            is_existing: title_id.is_some(),
-                            title_id,
-                        },
-                    );
+                    grouped.push(ListedTitle {
+                        media_type: media_type.to_string(),
+                        is_excluded: false,
+                        links,
+                        title: row.title,
+                        year: row.year,
+                        lists: vec![row.list_id],
+                        is_existing: false,
+                        title_id: None,
+                    });
+                    grouped.len() - 1
                 }
+            };
+            for key in keys {
+                known.entry(key).or_insert(at);
             }
         }
-        Ok(order.into_iter().filter_map(|key| grouped.remove(&key)).collect())
+        let mut library = Vec::new();
+        for scheme in std::iter::once(primary).chain(CARRIED.into_iter().filter(|s| *s != primary)) {
+            library.push((scheme, self.inner.library.links_of(media_type, scheme).await?));
+        }
+        for listed in &mut grouped {
+            listed.title_id = library
+                .iter()
+                .find_map(|(scheme, ids)| listed.links.get(*scheme).and_then(|id| ids.get(id)).copied());
+            listed.is_existing = listed.title_id.is_some();
+            listed.is_excluded = excluded.contains(&listed.links);
+        }
+        Ok(grouped)
     }
 
     /// The stored titles of one list.

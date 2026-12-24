@@ -82,11 +82,11 @@ impl SyncReport {
 }
 
 /// The providers whose ids tell titles apart, the likeliest to be known first.
-const SCHEMES: [&str; 7] = ["tvdb", "tmdb", "imdb", "tvmaze", "mal", "anilist", "musicbrainz"];
+pub(crate) const SCHEMES: [&str; 7] = ["tvdb", "tmdb", "imdb", "tvmaze", "mal", "anilist", "musicbrainz"];
 
 /// The providers whose ids the titles of the library carry. A title of a list that has one of
 /// them is told from those of the library by it.
-const CARRIED: [&str; 5] = ["tvdb", "tmdb", "imdb", "tvmaze", "musicbrainz"];
+pub(crate) const CARRIED: [&str; 5] = ["tvdb", "tmdb", "imdb", "tvmaze", "musicbrainz"];
 
 /// How a title is told apart from the others in one round.
 fn key_of(links: &BTreeMap<String, String>, title: &str, year: Option<i32>) -> String {
@@ -270,7 +270,7 @@ fn stopped(ctx: Option<&CommandContext>) -> bool {
 
 impl ImportLists {
     /// What the titles of a media type are, for the lists.
-    fn kind_of(&self, media_type: &str) -> ListKind {
+    pub(crate) fn kind_of(&self, media_type: &str) -> ListKind {
         self.inner.media.iter().find(|m| m.id == media_type).map(|m| m.kind).unwrap_or(ListKind::Movie)
     }
 
