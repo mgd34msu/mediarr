@@ -8,6 +8,9 @@
 //! request sends or that a row holds can make the scheduler stop or the application fail to
 //! start. A stored interval outside its limits is read as the nearest limit, and a last run
 //! that lies in the future (the clock was ahead) is read as now.
+//!
+//! When the next run is counted from and when the task last ran are kept apart, because the
+//! first can be moved: `last_execution` is the one, `last_start` with the duration the other.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -230,7 +233,13 @@ impl Scheduler {
         let interval_secs = self.interval_of(definition, row);
         let (min_interval_secs, max_interval_secs) = definition.limits();
         // The clock was ahead when this was written; now is the latest it can have been.
-        let last_execution = row.last_execution.map(|last| last.min(now));
+        let counted_from = row.last_execution.map(|last| last.min(now));
+        // The next run may have been moved ([`Scheduler::set_next_run`]); what is shown as
+        // the last one is when the task really ran, if it ever did.
+        let ran = row.last_start.and_then(|start| {
+            start.checked_add_signed(TimeDelta::try_milliseconds(row.last_duration_ms.unwrap_or(0))?)
+        });
+        let last_execution = ran.map(|ran| ran.min(now)).or(counted_from);
         Task {
             name: row.name.clone(),
             label: crate::commands::split_words(definition.command),
@@ -240,7 +249,7 @@ impl Scheduler {
             last_execution,
             last_start: row.last_start.map(|start| start.min(now)),
             last_duration_ms: row.last_duration_ms,
-            next_execution: next_run(last_execution, interval_secs, now),
+            next_execution: next_run(counted_from, interval_secs, now),
         }
     }
 
@@ -343,8 +352,8 @@ impl Scheduler {
         Ok(task)
     }
 
-    /// Moves a task's next run to `next`, as if it had last run one interval before; the
-    /// interval stays. `next` must be no further away than one interval.
+    /// Moves a task's next run to `next`: it is counted as if from a run one interval before.
+    /// The interval stays. `next` must be no further away than one interval.
     pub async fn set_next_run(&self, name: &str, next: DateTime<Utc>) -> Result<Task> {
         self.inner.events.allow_change()?;
         let definition = self.definition(name).ok_or_else(|| Error::not_found(format!("task {name}")))?;
@@ -487,15 +496,23 @@ impl Scheduler {
         else {
             return Ok(());
         };
-        // Already recorded, or older than what is recorded. A recorded run that lies in the
-        // future is no record of anything: a run that really ended replaces it.
+        // What tells this run from others; one cancelled while it waited never started.
+        let started_at = command.started_at.unwrap_or(ended_at);
+        // Already recorded. The history is read again at every look, and recording the same
+        // run again would undo a next run that was moved since.
+        if row.last_start == Some(started_at) {
+            return Ok(());
+        }
+        // Older than what is recorded. A recorded run that lies in the future is no record of
+        // anything: a run that really ended replaces it.
         let now = mediarr_db::now();
         if row.last_execution.is_some_and(|last| last <= now && last >= ended_at) {
             return Ok(());
         }
         let mut active = row.into_active_model();
-        active.last_execution = Set(Some(ended_at));
-        active.last_start = Set(command.started_at);
+        // A run that ended by a clock that was ahead ended now at the latest.
+        active.last_execution = Set(Some(ended_at.min(now)));
+        active.last_start = Set(Some(started_at));
         active.last_duration_ms = Set(command.duration_ms);
         let row = active.update(self.inner.db.conn()).await?;
         self.inner.events.publish("task", Action::Updated, None, &self.view(&definition, &row, now));

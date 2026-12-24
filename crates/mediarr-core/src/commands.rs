@@ -816,10 +816,13 @@ impl CommandQueue {
 
     /// The most recently ended run of a command in its plain form (queued without parameters)
     /// that counts as a run: it completed, failed or was cancelled by a person. Runs cut short
-    /// by the application stopping do not count.
+    /// by the application stopping do not count, nor do runs whose end lies in the future:
+    /// the clock was ahead when they ran, and they would stay the most recent until it has
+    /// caught up.
     pub async fn last_ended(&self, name: &str) -> Result<Option<Command>> {
         let row = command::Entity::find()
             .filter(command::Column::Name.eq(name))
+            .filter(command::Column::EndedAt.lte(mediarr_db::now()))
             .filter(command::Column::BodyKey.eq("{}"))
             .filter(command::Column::Status.is_in([
                 Status::Completed.as_str(),
