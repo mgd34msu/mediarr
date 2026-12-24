@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use chrono::{DateTime, Utc};
 use mediarr_core::commands::CommandQueue;
 use mediarr_core::events::{Action, EventBus};
+use mediarr_core::folders::Folders;
 use mediarr_core::root_folders::RootFolders;
 use mediarr_core::settings::SettingsStore;
 use mediarr_db::Db;
@@ -100,6 +101,8 @@ struct Made {
 pub(crate) struct Inner {
     pub(crate) db: Db,
     pub(crate) fs: Fs,
+    /// For looking at download folders, which can be on a share that no longer answers.
+    pub(crate) folders: Folders,
     pub(crate) http: HttpClient,
     pub(crate) events: EventBus,
     pub(crate) commands: CommandQueue,
@@ -116,10 +119,14 @@ pub(crate) struct Inner {
     /// Held while the clients are being read, so that two checks do not run at once.
     pub(crate) refreshing: tokio::sync::Mutex<()>,
     /// Held for the moment in which the tracked downloads and their grabs are read and written
-    /// together; never across an import, a search or a client's answer to a listing.
+    /// together. A grab and a person's request wait for it, so it is never held while an
+    /// import, a search, a client or a disk is waited for.
     pub(crate) book: tokio::sync::Mutex<()>,
     /// The downloads that are being worked on, by client.
     pub(crate) busy: Mutex<HashSet<(i64, String)>>,
+    /// The downloads the running check looks into, by client. Whoever changes one takes it out,
+    /// and what the check found out about it is then of no use.
+    pub(crate) checking: Mutex<HashSet<(i64, String)>>,
     /// Told when one of them is given back.
     pub(crate) freed: tokio::sync::Notify,
     /// A check of the downloads is about to be asked for, some seconds after a grab.
@@ -157,6 +164,7 @@ impl Downloads {
                 mappings: Mappings::new(parts.db.clone(), parts.fs.clone()),
                 blocklist: Blocklist::new(parts.db.clone()),
                 db: parts.db,
+                folders: Folders::new(parts.fs.clone()),
                 fs: parts.fs,
                 http: parts.http,
                 events: parts.events,
@@ -170,6 +178,7 @@ impl Downloads {
                 refreshing: tokio::sync::Mutex::default(),
                 book: tokio::sync::Mutex::default(),
                 busy: Mutex::default(),
+                checking: Mutex::default(),
                 freed: tokio::sync::Notify::new(),
                 refresh_planned: AtomicBool::default(),
                 importers: RwLock::default(),
