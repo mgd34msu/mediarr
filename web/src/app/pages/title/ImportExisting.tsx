@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { QueryView } from "@/app/QueryView";
@@ -73,6 +73,11 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
       onDone: () => setSelected(new Set()),
     },
   );
+  const queryClient = useQueryClient();
+  // The folders before the one that failed were taken in, and the list has to say so.
+  const importFailed = () => {
+    for (const key of ["title", "rootFolder", "collection"]) void queryClient.invalidateQueries({ queryKey: [key] });
+  };
   const columns: Column<ImportCandidate>[] = [
     { id: "folder", header: t("Folder"), primary: true, cell: (candidate) => <span className="wrap-anywhere">{candidate.name}</span> },
     {
@@ -132,7 +137,7 @@ function Candidates({ type, rootFolderId }: { type: MediaTypeDescriptor; rootFol
           ) : (
             <>
               <div className="mb-3 flex justify-end">
-                <Button variant="primary" icon="plus" busy={run.isPending} disabled={chosen.length === 0} onClick={() => run.mutate(undefined)}>
+                <Button variant="primary" icon="plus" busy={run.isPending} disabled={chosen.length === 0} onClick={() => run.mutate(undefined, { onError: importFailed })}>
                   {chosen.length > 0 ? t("Import {count}", { count: chosen.length }) : t("Import")}
                 </Button>
               </div>
