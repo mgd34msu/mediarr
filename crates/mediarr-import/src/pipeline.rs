@@ -273,6 +273,8 @@ pub struct Pipeline {
     handlers: RwLock<HashMap<String, Arc<dyn MediaImport>>>,
     groups: RwLock<HashMap<String, Arc<dyn GroupImport>>>,
     turns: Arc<Turns>,
+    /// What scans have matched again since Mediarr started; the same is not matched twice.
+    pub(crate) looked_at: Mutex<HashSet<u64>>,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -478,6 +480,7 @@ impl Pipeline {
             handlers: RwLock::new(HashMap::new()),
             groups: RwLock::new(HashMap::new()),
             turns: Arc::default(),
+            looked_at: Mutex::default(),
         }
     }
 

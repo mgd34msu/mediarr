@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -88,25 +89,60 @@ fn beside_other_discs(file: &Path) -> PathBuf {
     together().unwrap_or_else(|| file.to_path_buf())
 }
 
+/// The item at the top above an item, such as the album of a track.
+fn whole_above(items: &HashMap<i64, &Item>, item: i64) -> Option<i64> {
+    let mut top = items.get(&item)?;
+    // A row that is its own parent would lead round and round.
+    for _ in 0..8 {
+        match top.parent_id.and_then(|id| items.get(&id)) {
+            Some(above) => top = above,
+            None => break,
+        }
+    }
+    Some(top.id)
+}
+
 /// What the files of a folder are of, such as an album, when they are near to one thing only: the
 /// item at the top above those they hold.
 fn whole_of(items: &HashMap<i64, &Item>, found: &[Identified]) -> Option<i64> {
     let mut whole = None;
     for id in found.iter().filter(|f| f.rejections.is_empty()).flat_map(|f| f.items.iter().flatten()) {
-        let mut top = items.get(id)?;
-        // A row that is its own parent would lead round and round.
-        for _ in 0..8 {
-            match top.parent_id.and_then(|id| items.get(&id)) {
-                Some(above) => top = above,
-                None => break,
-            }
-        }
-        if whole.is_some_and(|other| other != top.id) {
+        let top = whole_above(items, *id)?;
+        if whole.is_some_and(|other| other != top) {
             return None;
         }
-        whole = Some(top.id);
+        whole = Some(top);
     }
     whole
+}
+
+/// What files on disk were found to hold, each with what was read of it unless it cannot be read.
+type Found = HashMap<PathBuf, (Option<LocalFile>, Identified)>;
+
+/// Applied together with the first program that keeps a record of files.
+const FILES_SINCE: &str = "core_0010_library_files";
+
+/// Applied together with the first program that matches the files of each album folder by
+/// themselves and records one file for a track. What a scan recorded before that can be of the
+/// wrong album: the songs of a live album were taken for those of the studio album.
+const MATCHED_BY_FOLDER_SINCE: &str = "core_0014_command_name_index";
+
+/// The recorded files of one group (an album) that a scan made the records of, and its files
+/// without one.
+#[derive(Default, Hash)]
+struct Group<'a> {
+    recorded: Vec<Recorded<'a>>,
+    unknown: Vec<PathBuf>,
+    /// A file of it came by an import, which knew the release.
+    has_imported: bool,
+}
+
+struct Recorded<'a>(&'a MediaFile);
+
+impl std::hash::Hash for Recorded<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (self.0.id, &self.0.path, &self.0.item_ids).hash(state);
+    }
 }
 
 /// How well the folders a file lies in are named for the item it is said to hold, by the names
@@ -211,8 +247,9 @@ impl Pipeline {
         let others = self.folders_of_others(version, &found).await?;
         let kept = self.check_recorded(detail, version, recorded, &found, &others, &mut result).await?;
         found.retain(|path| !path.parent().is_some_and(|folder| others.contains(folder)));
+        let (kept, identified) = self.look_again(detail, version, kept, &found, &mut result).await?;
         self.analyze_again(&kept, &mut result).await?;
-        self.record_unknown(detail, version, &kept, &found, &mut result).await?;
+        self.record_unknown(detail, version, &kept, &found, identified, &mut result).await?;
         let now_recorded = self.core().files().of_version(version.id).await?;
         crate::extras::discover_extras(self, version, &now_recorded, &found, &others).await;
         for reason in &result.skipped {
@@ -352,6 +389,158 @@ impl Pipeline {
         Ok(kept)
     }
 
+    /// For a media type that tells its files apart in groups: takes back what scans recorded
+    /// wrongly, and says what the files that are not recorded hold where that was found out by
+    /// the way.
+    ///
+    /// Records of an older program (see [`MATCHED_BY_FOLDER_SINCE`]) are checked: of several files
+    /// recorded for one item one stays, because whatever replaces the file of an item deletes
+    /// all of them, and files whose folder is not named for what they are said to be of are
+    /// matched again. The files of an album are also matched again, all together, when they are
+    /// said to be of several releases of it and when more of them came: which release it is
+    /// shows only in the whole.
+    async fn look_again(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        mut kept: Vec<MediaFile>,
+        found: &[PathBuf],
+        result: &mut ScanResult,
+    ) -> Result<(Vec<MediaFile>, Found)> {
+        let Some(handler) = self.group_handler(&detail.title.media_type) else {
+            return Ok((kept, Found::new()));
+        };
+        let kind = self.handler(&detail.title.media_type)?.kind();
+        let roots = self.root_paths().await?;
+        let by_id: HashMap<i64, &Item> = detail.items.iter().map(|item| (item.id, item)).collect();
+        let named = |file: &MediaFile| {
+            file.item_ids
+                .iter()
+                .map(|item| named_for(detail, version, &by_id, *item, Path::new(&file.path)))
+                .max()
+        };
+        let made_here = |file: &MediaFile| was_found_here(version, &roots, file);
+        // Files brought over from another program are dated before there was a record here.
+        let db = self.core().db();
+        let dates = db.migrated_at(FILES_SINCE).await?.zip(db.migrated_at(MATCHED_BY_FOLDER_SINCE).await?);
+        let is_old = |file: &MediaFile| {
+            made_here(file) && dates.is_some_and(|(first, since)| (first..since).contains(&file.added_at))
+        };
+        let is_strange = |file: &MediaFile| is_old(file) && named(file) == Some(0);
+
+        let mut best: HashMap<i64, i64> = HashMap::new();
+        let worth: HashMap<i64, _> =
+            kept.iter().map(|f| (f.id, (named(f), !made_here(f), f.size, std::cmp::Reverse(f.id)))).collect();
+        for file in &kept {
+            for item in &file.item_ids {
+                let holder = best.entry(*item).or_insert(file.id);
+                if worth[&file.id] > worth[holder] {
+                    *holder = file.id;
+                }
+            }
+        }
+        let (stay, doubles): (Vec<_>, Vec<_>) = kept
+            .into_iter()
+            .partition(|f| !is_old(f) || f.item_ids.iter().all(|item| best.get(item) == Some(&f.id)));
+        kept = stay;
+        for file in &doubles {
+            self.drop_record(file, "another file is recorded for the same item", result).await?;
+        }
+
+        let recorded: HashMap<&Path, &MediaFile> = kept.iter().map(|f| (Path::new(&f.path), f)).collect();
+        let entries = found
+            .iter()
+            .filter(|path| crate::local::is_media(kind, path))
+            .map(|path| (detail.title.id, Some(version.id), beside_other_discs(path), path))
+            .collect();
+        let mut again: Vec<Group<'_>> = Vec::new();
+        for ((_, _, folder), paths) in groups(entries) {
+            let mut group = Group::default();
+            for path in paths {
+                match recorded.get(path.as_path()) {
+                    Some(file) if made_here(file) => group.recorded.push(Recorded(file)),
+                    Some(_) => group.has_imported = true,
+                    None => group.unknown.push(path.clone()),
+                }
+            }
+            // The folder of an artist whose albums have none says nothing of any of them.
+            if group.recorded.is_empty() || group.has_imported || folder == Path::new(&version.path) {
+                continue;
+            }
+            let mut releases: HashMap<Option<i64>, HashSet<i64>> = HashMap::new();
+            for item in group.recorded.iter().flat_map(|file| &file.0.item_ids) {
+                if let Some(release) = by_id.get(item).and_then(|track| track.parent_id) {
+                    releases.entry(whole_above(&by_id, release)).or_default().insert(release);
+                }
+            }
+            if group.recorded.iter().any(|file| is_strange(file.0))
+                || releases.values().any(|of_album| of_album.len() > 1)
+                || !group.unknown.is_empty()
+            {
+                again.push(group);
+            }
+        }
+
+        let mut out = Found::new();
+        let mut changed: HashMap<i64, Option<MediaFile>> = HashMap::new();
+        for group in again {
+            let mut state = std::hash::DefaultHasher::new();
+            (version.id, &group).hash(&mut state);
+            if !self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(state.finish()) {
+                continue;
+            }
+            let paths: Vec<PathBuf> = group
+                .recorded
+                .iter()
+                .map(|file| PathBuf::from(&file.0.path))
+                .chain(group.unknown.iter().cloned())
+                .collect();
+            let mut matched = self.identify_existing(detail, version, &paths).await;
+            let in_group: HashSet<i64> = group.recorded.iter().map(|file| file.0.id).collect();
+            let mut accepted = Vec::new();
+            for Recorded(file) in group.recorded {
+                // One that cannot be read has nothing to say.
+                let Some((Some(_), now)) = matched.remove(Path::new(&file.path)) else { continue };
+                let items = match now.items {
+                    Ok(items) if now.rejections.is_empty() && !items.is_empty() => items,
+                    _ if !is_strange(file) => continue,
+                    _ => {
+                        self.drop_record(file, "it is of nothing the library has", result).await?;
+                        changed.insert(file.id, None);
+                        continue;
+                    }
+                };
+                let whole = |items: &[i64]| items.first().and_then(|item| whole_above(&by_id, *item));
+                let is_same_album = whole(&items) == whole(&file.item_ids);
+                if items == file.item_ids || !(is_same_album || is_old(file)) {
+                    continue;
+                }
+                let is_held = |other: &&MediaFile| {
+                    !in_group.contains(&other.id) && other.item_ids.iter().any(|item| items.contains(item))
+                };
+                if kept.iter().any(|other| is_held(&other)) {
+                    self.drop_record(file, "another file is recorded for what it holds", result).await?;
+                    changed.insert(file.id, None);
+                    continue;
+                }
+                let new = NewMediaFile { item_ids: items.clone(), ..MediaFiles::as_new(file) };
+                let file = self.core().files().update(file.id, new).await?;
+                tracing::info!(file = %file.path, "a file is recorded for another item than before");
+                result.updated.push(file.relative_path.clone());
+                handler.imported(&file, false).await;
+                changed.insert(file.id, Some(file));
+                accepted.extend(items);
+            }
+            if !accepted.is_empty() {
+                handler.accepted(detail, version, &accepted).await;
+            }
+            out.extend(matched);
+        }
+        let kept =
+            kept.into_iter().filter_map(|file| changed.remove(&file.id).unwrap_or(Some(file))).collect();
+        Ok((kept, out))
+    }
+
     /// The root folders of the library, of every media type.
     async fn root_paths(&self) -> Result<Vec<String>> {
         let paths = root_folder::Entity::find().select_only().column(root_folder::Column::Path);
@@ -421,6 +610,7 @@ impl Pipeline {
         version: &Version,
         recorded: &[MediaFile],
         found: &[PathBuf],
+        mut identified: Found,
         result: &mut ScanResult,
     ) -> Result<()> {
         let kind = self.handler(&detail.title.media_type)?.kind();
@@ -437,7 +627,9 @@ impl Pipeline {
         if kind == ReleaseKind::Movie {
             self.leave_the_film(detail, version, recorded, &mut unknown, result).await?;
         }
-        let mut identified = self.identify_existing(detail, version, &unknown).await;
+        let new: Vec<PathBuf> =
+            unknown.iter().filter(|path| !identified.contains_key(*path)).cloned().collect();
+        identified.extend(self.identify_existing(detail, version, &new).await);
         let mut files = Vec::new();
         for path in unknown {
             match self.look_at(detail, version, &path, identified.remove(&path)).await {
@@ -608,12 +800,7 @@ impl Pipeline {
     /// together, a track of one would stand in for a missing track of another, and be deleted
     /// when that one is imported. So each is matched by itself first, and only those that turn
     /// out to be of the same album are then matched as one.
-    async fn identify_existing(
-        &self,
-        detail: &TitleDetail,
-        version: &Version,
-        paths: &[PathBuf],
-    ) -> HashMap<PathBuf, (Option<LocalFile>, Identified)> {
+    async fn identify_existing(&self, detail: &TitleDetail, version: &Version, paths: &[PathBuf]) -> Found {
         let mut out = HashMap::new();
         let Some(group) = self.group_handler(&detail.title.media_type) else { return out };
         let Ok(handler) = self.handler(&detail.title.media_type) else { return out };
