@@ -53,18 +53,38 @@ pub async fn translate(
     to: &Language,
     context: &Context,
 ) -> Result<&'static str, String> {
+    translate_with(http, settings, secrets, doc, from, to, context, true).await
+}
+
+/// [`translate`], which waits for a service that does not answer and tries again when
+/// `patient`.
+#[allow(clippy::too_many_arguments)]
+async fn translate_with(
+    http: &HttpClient,
+    settings: &TranslationSettings,
+    secrets: &SubtitleSecrets,
+    doc: &mut SubDoc,
+    from: &Language,
+    to: &Language,
+    context: &Context,
+    patient: bool,
+) -> Result<&'static str, String> {
     let lines: Vec<String> = doc.events.iter().map(|e| e.plain_text()).collect();
     if lines.iter().all(|l| l.trim().is_empty()) {
         return Err("the subtitle has no text to translate".into());
     }
     let (translated, name) = match settings.translator {
-        TranslatorKind::GoogleTranslate => (google(http, &lines, to).await?, "Google Translate"),
+        TranslatorKind::GoogleTranslate => {
+            let tries = if patient { 6 } else { 1 };
+            (google(http, &lines, to, tries).await?, "Google Translate")
+        }
         TranslatorKind::Gemini => (gemini(http, settings, secrets, &lines, to).await?, "Gemini"),
         TranslatorKind::OpenaiCompatible => {
             (openai(http, settings, secrets, &lines, from, to).await?, "an OpenAI-compatible model")
         }
         TranslatorKind::Lingarr => {
-            (lingarr(http, settings, secrets, &lines, from, to, context).await?, "Lingarr")
+            let tries = if patient { 3 } else { 1 };
+            (lingarr(http, settings, secrets, &lines, from, to, context, tries).await?, "Lingarr")
         }
     };
     // A file with lines left in the old language would count as translated and end the search
@@ -96,7 +116,12 @@ fn first_start(doc: &SubDoc) -> i64 {
 }
 
 /// Google Translate's mobile page, one line at a time (deep-translator's way), ten at once.
-async fn google(http: &HttpClient, lines: &[String], to: &Language) -> Result<Vec<Option<String>>, String> {
+async fn google(
+    http: &HttpClient,
+    lines: &[String],
+    to: &Language,
+    tries: u32,
+) -> Result<Vec<Option<String>>, String> {
     let target = google_code(to);
     let mut out: Vec<Option<String>> = vec![None; lines.len()];
     let selector = scraper::Selector::parse("div.result-container").map_err(|e| e.to_string())?;
@@ -115,8 +140,10 @@ async fn google(http: &HttpClient, lines: &[String], to: &Language) -> Result<Ve
                     return Ok((i, Some(text)));
                 }
                 let mut failure = "Google Translate kept refusing; try again later";
-                let mut wait = 1;
-                for _ in 0..6 {
+                for attempt in 0..tries {
+                    if attempt > 0 {
+                        tokio::time::sleep(Duration::from_secs(1 << (attempt - 1))).await;
+                    }
                     let request = Request::get("https://translate.google.com/m")
                         .map_err(|e| e.to_string())?
                         .query(&[("tl", target.as_str()), ("sl", "auto"), ("q", text.as_str())])
@@ -138,8 +165,6 @@ async fn google(http: &HttpClient, lines: &[String], to: &Language) -> Result<Ve
                         Err(error) if error.is_refused() => return Err(error.to_string()),
                         Err(_) => failure = "Google Translate could not be reached",
                     }
-                    tokio::time::sleep(Duration::from_secs(wait)).await;
-                    wait *= 2;
                 }
                 Err(failure.to_string())
             }
@@ -392,6 +417,7 @@ async fn openai(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn lingarr(
     http: &HttpClient,
     settings: &TranslationSettings,
@@ -400,6 +426,7 @@ async fn lingarr(
     from: &Language,
     to: &Language,
     context: &Context,
+    tries: u32,
 ) -> Result<Vec<Option<String>>, String> {
     let base = settings.lingarr_url.trim().trim_end_matches('/');
     if base.is_empty() {
@@ -423,7 +450,10 @@ async fn lingarr(
         "translatedSubtitlePath": context.target_path,
     });
     let mut last = String::new();
-    for attempt in 0..3u64 {
+    for attempt in 0..tries {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(1 << (attempt - 1))).await;
+        }
         let mut request = Request::post(&format!("{base}/api/translate/content"))
             .and_then(|r| r.json(&payload))
             .map_err(|e| e.to_string())?
@@ -456,7 +486,6 @@ async fn lingarr(
             Err(error) if error.is_refused() => return Err(error.to_string()),
             Err(error) => last = error.to_string(),
         }
-        tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
     }
     Err(format!("Lingarr could not translate: {last}"))
 }
@@ -480,7 +509,8 @@ pub async fn test(
         source_path: String::new(),
         target_path: String::new(),
     };
-    let name = translate(http, &quiet, secrets, &mut doc, &en, &fr, &context).await?;
+    // Someone is waiting for the answer: one try.
+    let name = translate_with(http, &quiet, secrets, &mut doc, &en, &fr, &context, false).await?;
     let line = doc.events.first().map(|e| e.plain_text()).unwrap_or_default();
     Ok(format!("{name} translated \"Good morning.\" to French as \"{}\"", line.trim()))
 }
