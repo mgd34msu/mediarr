@@ -366,19 +366,19 @@ async fn stored_rows<C: ConnectionTrait>(
     Ok((tracks, open))
 }
 
-/// The stored rows of providers' subtitles whose files were renamed, as they are with their
-/// video, each with the new path: that of a file which has no row yet and is the same by its
-/// language, marks, kind, size and time. `gone` are the paths where nothing is any more.
+/// The stored rows of providers' subtitles whose files were renamed or moved, as they are with
+/// their video, each with the new path: that of a file which has no row yet and is the same by its
+/// language, marks, kind, size and time. The old file can still be there: a move to another disk
+/// deletes it only after the library knows the new folder.
 async fn moved_rows<C: ConnectionTrait>(
     conn: &C,
     tracks: &[file::Model],
     found: &[file::Model],
-    gone: &HashSet<String>,
     on_disk: &HashMap<String, Stamp>,
 ) -> Result<HashMap<i64, String>> {
     let left: HashMap<i64, &file::Model> = tracks
         .iter()
-        .filter(|t| t.provider.is_some() && t.path.as_ref().is_some_and(|path| gone.contains(path)))
+        .filter(|t| t.provider.is_some() && t.path.as_ref().is_some_and(|path| !on_disk.contains_key(path)))
         .map(|t| (t.id, t))
         .collect();
     let mut moved = HashMap::new();
@@ -870,15 +870,7 @@ impl Subtitles {
         let on_disk: HashMap<String, Stamp> =
             external.iter().map(|(path, _, stamp)| (path.display().to_string(), *stamp)).collect();
         let (tracks, open) = stored_rows(self.db().conn(), media.file_id).await?;
-        let mut gone = HashSet::new();
-        for track in tracks.iter().filter(|t| t.provider.is_some()) {
-            if let Some(path) = track.path.as_ref().filter(|path| !on_disk.contains_key(*path))
-                && !self.core().fs().exists(Path::new(path)).await
-            {
-                gone.insert(path.clone());
-            }
-        }
-        let moved = moved_rows(self.db().conn(), &tracks, &rows, &gone, &on_disk).await?;
+        let moved = moved_rows(self.db().conn(), &tracks, &rows, &on_disk).await?;
         let foreign = foreign_rows(self.db().conn(), &tracks, &on_disk, &moved).await?;
         if Changes::between(tracks, &rows, |old, new| merged_track(old, new, &foreign, &moved)).is_empty()
             && Changes::between(open, &wanted_rows, merged_wanted).is_empty()
@@ -892,11 +884,10 @@ impl Subtitles {
                 let rows = rows.clone();
                 let wanted_rows = wanted_rows.clone();
                 let on_disk = on_disk.clone();
-                let gone = gone.clone();
                 async move {
                     // Read again: another run may have written since.
                     let (tracks, open) = stored_rows(&*txn, media_file_id).await?;
-                    let moved = moved_rows(&*txn, &tracks, &rows, &gone, &on_disk).await?;
+                    let moved = moved_rows(&*txn, &tracks, &rows, &on_disk).await?;
                     // The history knows a subtitle by its path.
                     for track in &tracks {
                         let (Some(old), Some(new)) = (&track.path, moved.get(&track.id)) else { continue };
@@ -1023,18 +1014,15 @@ impl Subtitles {
     }
 
     /// Forgets the subtitles of the files a title no longer has, and the profile of a title that
-    /// was deleted: its number can be given to the next title.
-    pub(crate) async fn prune_title(&self, title_id: i64, deleted: bool) -> Result<()> {
+    /// was deleted: its number can be given to the next title. Gives the files that are no longer
+    /// where their subtitles are recorded, because the folder of the title was moved.
+    pub(crate) async fn prune_title(&self, title_id: i64, deleted: bool) -> Result<BTreeSet<i64>> {
         if deleted {
             title_profile::Entity::delete_by_id(title_id).exec(self.db().conn()).await?;
         }
-        let mut kept: BTreeSet<i64> = file::Entity::find()
-            .filter(file::Column::TitleId.eq(title_id))
-            .all(self.db().conn())
-            .await?
-            .into_iter()
-            .map(|r| r.media_file_id)
-            .collect();
+        let tracks =
+            file::Entity::find().filter(file::Column::TitleId.eq(title_id)).all(self.db().conn()).await?;
+        let mut kept: BTreeSet<i64> = tracks.iter().map(|r| r.media_file_id).collect();
         kept.extend(
             wanted::Entity::find()
                 .filter(wanted::Column::TitleId.eq(title_id))
@@ -1044,13 +1032,29 @@ impl Subtitles {
                 .map(|r| r.media_file_id),
         );
         if kept.is_empty() {
-            return Ok(());
+            return Ok(BTreeSet::new());
         }
-        let files = self.core().files().of_title(title_id).await?;
-        for id in kept.into_iter().filter(|id| !files.iter().any(|f| f.id == *id)) {
+        let files: HashMap<i64, PathBuf> = self
+            .core()
+            .files()
+            .of_title(title_id)
+            .await?
+            .into_iter()
+            .map(|file| (file.id, PathBuf::from(file.path)))
+            .collect();
+        for id in kept.into_iter().filter(|id| !files.contains_key(id)) {
             self.forget_media(id).await?;
         }
-        Ok(())
+        let settings = self.settings();
+        let mut moved = BTreeSet::new();
+        for track in &tracks {
+            let (Some(video), Some(path)) = (files.get(&track.media_file_id), &track.path) else { continue };
+            let folder = Path::new(path).parent();
+            if folder != video.parent() && folder != Some(&output::folder_for(video, &settings)) {
+                moved.insert(track.media_file_id);
+            }
+        }
+        Ok(moved)
     }
 
     /// Forgets the subtitles of a media file that is gone.

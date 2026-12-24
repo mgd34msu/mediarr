@@ -441,6 +441,25 @@ async fn index_waiting(subtitles: Subtitles, waiting: Arc<Waiting>) {
     }
 }
 
+/// What of a title has a say in its subtitles, as it was last announced: a title is announced
+/// far more often than any of it changes.
+struct Announced {
+    /// The tags and the type, which can decide what it is missing.
+    marks: [Value; 2],
+    /// The folder of each version.
+    folders: Value,
+}
+
+impl Announced {
+    fn of(title: &Value) -> Self {
+        let versions = title["versions"].as_array().map(Vec::as_slice).unwrap_or_default();
+        Self {
+            marks: [title["tags"].clone(), title["data"]["seriesType"].clone()],
+            folders: versions.iter().map(|version| version["path"].clone()).collect(),
+        }
+    }
+}
+
 /// Whether the tags or the type of a title have a say in what it is missing.
 fn marks_decide(settings: &SubtitleSettings) -> bool {
     settings.default_profiles.values().any(|default| default.enabled && default.by_tag)
@@ -461,9 +480,7 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
     tokio::spawn(async move {
         let saved = format!("settings/{}", SubtitleSettings::KEY);
         let mut settings = me.settings();
-        // The tags and the type each title was last announced with. They can decide what it is
-        // missing, and a title is announced far more often than they change.
-        let mut marks: HashMap<i64, [Value; 2]> = HashMap::new();
+        let mut titles: HashMap<i64, Announced> = HashMap::new();
         loop {
             match events.recv().await {
                 Received::Event(event) if event.resource == saved => {
@@ -495,20 +512,25 @@ pub fn follow(core: &Core, subtitles: &Subtitles) {
                     };
                     let mut look = false;
                     if deleted {
-                        marks.remove(&id);
-                    } else {
-                        let now = [event.body["tags"].clone(), event.body["data"]["seriesType"].clone()];
-                        let other = marks.get(&id) != Some(&now);
-                        marks.insert(id, now);
-                        look = other
-                            && marks_decide(&settings)
-                            && event.body["mediaType"].as_str().is_some_and(|t| kinds.kind_of(t).is_some());
+                        titles.remove(&id);
+                    } else if event.body["mediaType"].as_str().is_some_and(|t| kinds.kind_of(t).is_some()) {
+                        let now = Announced::of(&event.body);
+                        let before = titles.get(&id);
+                        // Of a title not heard of before, only the files whose subtitles are recorded
+                        // elsewhere are looked at: a refresh announces every title of the library.
+                        look = before.is_some_and(|before| before.folders != now.folders)
+                            || before.is_none_or(|before| before.marks != now.marks)
+                                && marks_decide(&settings);
+                        titles.insert(id, now);
                     }
                     let me = me.clone();
                     let waiting = waiting.clone();
                     tokio::spawn(async move {
-                        if let Err(error) = me.prune_title(id, deleted).await {
-                            tracing::debug!(id, %error, "subtitles of removed files not forgotten");
+                        match me.prune_title(id, deleted).await {
+                            Ok(moved) => moved.into_iter().for_each(|file| waiting.add(file)),
+                            Err(error) => {
+                                tracing::debug!(id, %error, "subtitles of removed files not forgotten")
+                            }
                         }
                         if look {
                             match me.core().files().of_title(id).await {
