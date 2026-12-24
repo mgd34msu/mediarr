@@ -1621,6 +1621,7 @@ impl Pipeline {
             replaced.push(old.clone());
         }
         self.score_as_now(&mut replaced, detail, &version, &formats).await;
+        self.recover_set_aside(&replaced).await;
         if self.core.fs().symlink_metadata(&destination).await.is_ok() && !is_replaced(&replaced) {
             let whose = if there.is_some() {
                 "is recorded in the library as something else"

@@ -11,6 +11,7 @@ use mediarr_releases::ReleaseKind;
 
 use crate::local::is_media;
 use crate::pipeline::Pipeline;
+use crate::scan::is_gone;
 use crate::transfer::Transferred;
 
 /// How the script left the file.
@@ -91,15 +92,25 @@ fn is_in_the_way(path: &Path, destination: &Path) -> bool {
 /// Puts those of the files to be replaced aside that are in the way of the script.
 pub async fn set_aside(fs: &Fs, replaced: &[MediaFile], destination: &Path) -> Result<()> {
     for (nth, file) in replaced.iter().enumerate() {
-        let path = Path::new(&file.path);
+        let (path, aside) = (Path::new(&file.path), aside(file));
         if !is_in_the_way(path, destination) || fs.symlink_metadata(path).await.is_err() {
             continue;
         }
-        if let Err(error) = fs.rename(path, &aside(file)).await {
+        // What lies aside already is the recorded file itself, and a rename would replace it.
+        let done = if is_gone(fs, &aside).await {
+            fs.rename(path, &aside).await.map_err(Error::from)
+        } else {
+            Err(Error::conflict(format!(
+                "{} was set aside as {} before and could not be given its name back",
+                path.display(),
+                aside.display()
+            )))
+        };
+        if let Err(error) = done {
             for file in &replaced[..nth] {
                 give_name_back(fs, file).await;
             }
-            return Err(error.into());
+            return Err(error);
         }
     }
     Ok(())
@@ -120,15 +131,40 @@ pub async fn put_back(fs: &Fs, replaced: &[MediaFile], source: &Path, destinatio
     }
 }
 
-/// Gives a file its name back if it was set aside and the name is free.
+/// A free name beside a file for what a script put in its place. No scan takes it for a video
+/// or a track, and nothing deletes it.
+async fn name_for_leftover(fs: &Fs, file: &MediaFile) -> PathBuf {
+    let path = Path::new(&file.path);
+    let ending = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut name = path.with_file_name(format!("left-by-import-script-{}{ending}~", file.id));
+    let mut number = 1;
+    while fs.symlink_metadata(&name).await.is_ok() {
+        number += 1;
+        name = path.with_file_name(format!("left-by-import-script-{}-{number}{ending}~", file.id));
+    }
+    name
+}
+
+/// Gives a file its name back if it was set aside. What a script left at that name is put out of
+/// the way and stays: it can be half a file, or all there is of the new one.
 async fn give_name_back(fs: &Fs, file: &MediaFile) {
     let (aside, path) = (aside(file), Path::new(&file.path));
     if fs.symlink_metadata(&aside).await.is_err() {
         return;
     }
-    if fs.symlink_metadata(path).await.is_ok() {
-        tracing::warn!(file = %file.path, lies = %aside.display(), "a file was set aside and its name is taken now");
-        return;
+    if !is_gone(fs, path).await {
+        let leftover = name_for_leftover(fs, file).await;
+        if let Err(error) = fs.rename(path, &leftover).await {
+            tracing::error!(
+                file = %file.path, lies = %aside.display(), %error,
+                "a file was set aside for a script, and what the script left at its name could not be put out of the way"
+            );
+            return;
+        }
+        tracing::warn!(
+            file = %file.path, now = %leftover.display(),
+            "what an import script left in the place of a file of the library was put beside it"
+        );
     }
     match fs.rename(&aside, path).await {
         Ok(()) => {
