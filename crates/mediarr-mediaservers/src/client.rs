@@ -187,10 +187,28 @@ pub struct SyncedItem {
     pub season_number: Option<i32>,
     pub child_count: i32,
     pub viewed_child_count: i32,
+    /// There is a copy in 4K: of the film, or of an episode of the season or series.
     pub is_4k: bool,
+    /// There is a copy that is not in 4K. A title can have both.
+    pub has_standard: bool,
+    /// For a season or series: how many of its episodes are there in a form other than 4K, and
+    /// how many in 4K. An episode with a copy of each counts in both.
+    pub standard_count: i32,
+    pub four_k_count: i32,
     pub play_count: i32,
     pub last_played_at: Option<DateTime<Utc>>,
     pub added_at: Option<DateTime<Utc>>,
+}
+
+impl SyncedItem {
+    /// Keeps in which forms the episodes of a season or series are there. Where the server
+    /// told of none of them in particular, all of them count as not in 4K.
+    pub(crate) fn set_episodes(&mut self, standard: i32, four_k: i32) {
+        self.standard_count = if standard == 0 && four_k == 0 { self.child_count } else { standard };
+        self.four_k_count = four_k;
+        self.is_4k = four_k > 0;
+        self.has_standard = standard > 0 || four_k == 0;
+    }
 }
 
 /// What one account of a server watched of one film or series.

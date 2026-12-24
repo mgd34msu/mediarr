@@ -1146,6 +1146,9 @@ impl MediaServers {
                         child_count: Set(found.child_count),
                         viewed_child_count: Set(found.viewed_child_count),
                         is_4k: Set(found.is_4k),
+                        has_standard: Set(found.has_standard),
+                        standard_count: Set(found.standard_count),
+                        four_k_count: Set(found.four_k_count),
                         play_count: Set(found.play_count),
                         last_played_at: Set(found.last_played_at),
                         added_at: Set(found.added_at),
@@ -1424,6 +1427,7 @@ impl MediaServers {
                 }),
                 external_id: entry.external_id.clone(),
                 is_4k: entry.is_4k,
+                has_standard: entry.has_standard,
                 seasons: below
                     .iter()
                     .filter(|b| b.kind == "season")
@@ -1431,6 +1435,8 @@ impl MediaServers {
                         Some(SeasonPresence {
                             season: b.season_number?,
                             episodes: b.child_count,
+                            standard_episodes: b.standard_count,
+                            four_k_episodes: b.four_k_count,
                             watched: b.viewed_child_count,
                         })
                     })
@@ -1449,8 +1455,8 @@ impl MediaServers {
         Ok(out)
     }
 
-    /// For many titles at once, by one kind of id: which of them some enabled server has,
-    /// and whether in 4K. For the marks on lists of titles.
+    /// For many titles at once, by one kind of id: which of them some enabled server has in a
+    /// form other than 4K, and which in 4K. For the marks on lists of titles.
     pub async fn present(
         &self,
         scheme: &str,
@@ -1489,11 +1495,8 @@ impl MediaServers {
             };
             let Some(id) = id else { continue };
             let slot = out.entry(id).or_insert((false, false));
-            if entry.is_4k {
-                slot.1 = true;
-            } else {
-                slot.0 = true;
-            }
+            slot.0 |= entry.has_standard;
+            slot.1 |= entry.is_4k;
         }
         Ok(out)
     }

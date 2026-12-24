@@ -2,6 +2,8 @@
 //! provider ids, the administrator's user data for watch status, sign-in by user name and
 //! password, Jellyfin's Quick Connect, and the media-updated notice as a scan of one folder.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
@@ -13,6 +15,9 @@ use crate::model::{FoundLibrary, MediaServerAccount, MediaServerIdentity, MediaS
 const PAGE: usize = 500;
 
 const CLIENT: &str = "Mediarr";
+
+/// A video at least this wide is in 4K.
+const FOUR_K_WIDTH: i32 = 3800;
 
 #[derive(Debug, Clone)]
 pub struct Jellyfin {
@@ -212,12 +217,26 @@ fn library_kind(collection: Option<&str>) -> MediaServerLibraryKind {
     }
 }
 
-fn is_4k(entry: &Value) -> bool {
-    small(entry, "Width").is_some_and(|w| w >= 3800)
-        || each(entry, "MediaSources").flat_map(|source| each(source, "MediaStreams")).any(|stream| {
-            text(stream, "Type").as_deref() == Some("Video")
-                && small(stream, "Width").is_some_and(|w| w >= 3800)
+/// How wide the videos of an entry's copies are: each source is one copy, and the entry's own
+/// width is that of the first.
+fn widths(entry: &Value) -> Vec<i32> {
+    each(entry, "MediaSources")
+        .filter_map(|source| {
+            each(source, "MediaStreams")
+                .filter(|stream| text(stream, "Type").as_deref() == Some("Video"))
+                .filter_map(|stream| small(stream, "Width"))
+                .max()
         })
+        .chain(small(entry, "Width"))
+        .collect()
+}
+
+/// Whether an entry has a copy that is not in 4K, and whether it has one in 4K. An entry whose
+/// copies are not described counts as not in 4K.
+fn copies(entry: &Value) -> (bool, bool) {
+    let widths = widths(entry);
+    let four_k = widths.iter().any(|w| *w >= FOUR_K_WIDTH);
+    (!four_k || widths.iter().any(|w| *w < FOUR_K_WIDTH), four_k)
 }
 
 fn item(entry: &Value) -> Option<SyncedItem> {
@@ -245,7 +264,8 @@ fn item(entry: &Value) -> Option<SyncedItem> {
     let data = &entry["UserData"];
     let child_count = small(entry, "RecursiveItemCount").or_else(|| small(entry, "ChildCount")).unwrap_or(0);
     let unplayed = small(data, "UnplayedItemCount");
-    Some(SyncedItem {
+    let (has_standard, is_4k) = copies(entry);
+    let mut found = SyncedItem {
         external_id: text(entry, "Id")?,
         parent_external_id: parent,
         kind,
@@ -258,11 +278,17 @@ fn item(entry: &Value) -> Option<SyncedItem> {
         season_number: if kind == "season" { small(entry, "IndexNumber") } else { None },
         child_count,
         viewed_child_count: unplayed.map(|u| (child_count - u).max(0)).unwrap_or(0),
-        is_4k: is_4k(entry),
+        is_4k,
+        has_standard,
         play_count: small(data, "PlayCount").unwrap_or(0),
         last_played_at: time(data, "LastPlayedDate"),
         added_at: time(entry, "DateCreated"),
-    })
+        ..SyncedItem::default()
+    };
+    if matches!(kind, "season" | "show") {
+        found.set_episodes(child_count, 0);
+    }
+    Some(found)
 }
 
 #[async_trait::async_trait]
@@ -321,25 +347,29 @@ impl ServerApi for Jellyfin {
         let entries = self.paged(&format!("/Users/{admin}/Items"), &query).await?;
         let mut out: Vec<SyncedItem> = entries.iter().filter_map(item).collect();
         if kind == MediaServerLibraryKind::Show {
-            // A series is in 4K when one of its episodes is, which the series itself does
-            // not say: ask for the episodes in 4K alone.
+            // Which episodes are in 4K the series and seasons do not say: ask for those alone.
+            // The rest are not.
             let wide: Vec<(&str, String)> = vec![
                 ("ParentId", key.to_string()),
                 ("Recursive", "true".into()),
                 ("IncludeItemTypes", "Episode".into()),
-                ("MinWidth", "3800".into()),
-                ("Fields", "SeasonId,SeriesId".into()),
+                ("MinWidth", FOUR_K_WIDTH.to_string()),
+                ("Fields", "SeasonId,SeriesId,MediaSources".into()),
             ];
             let episodes = self.paged(&format!("/Users/{admin}/Items"), &wide).await?;
-            let seasons: std::collections::HashSet<String> =
-                episodes.iter().filter_map(|e| text(e, "SeasonId")).collect();
-            let series: std::collections::HashSet<String> =
-                episodes.iter().filter_map(|e| text(e, "SeriesId")).collect();
-            for found in &mut out {
-                if (found.kind == "season" && seasons.contains(&found.external_id))
-                    || (found.kind == "show" && series.contains(&found.external_id))
-                {
-                    found.is_4k = true;
+            // Of each season and series: its episodes in 4K, and those there in 4K alone.
+            let mut in_4k: HashMap<String, (i32, i32)> = HashMap::new();
+            for episode in &episodes {
+                let alone = widths(episode).iter().all(|w| *w >= FOUR_K_WIDTH);
+                for id in [text(episode, "SeasonId"), text(episode, "SeriesId")].into_iter().flatten() {
+                    let slot = in_4k.entry(id).or_default();
+                    slot.0 += 1;
+                    slot.1 += i32::from(alone);
+                }
+            }
+            for found in out.iter_mut().filter(|i| matches!(i.kind, "season" | "show")) {
+                if let Some((four_k, alone)) = in_4k.get(&found.external_id) {
+                    found.set_episodes((found.child_count - alone).max(0), *four_k);
                 }
             }
         }

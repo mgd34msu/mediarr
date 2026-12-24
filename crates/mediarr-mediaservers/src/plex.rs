@@ -5,6 +5,8 @@
 //! Sections are listed in pages. Plex scans on a GET of `/library/sections/{key}/refresh`,
 //! which is a change: refused in safe mode, and not on the read allowlist either.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
@@ -77,6 +79,13 @@ impl Plex {
         let container = self.container(request).await?;
         Ok(each(&container, "Metadata").cloned().collect())
     }
+
+    /// Every episode of a series.
+    async fn episodes(&self, rating_key: &str) -> Result<Vec<Value>> {
+        let container =
+            self.container(self.get(&format!("/library/metadata/{rating_key}/allLeaves"))?).await?;
+        Ok(each(&container, "Metadata").cloned().collect())
+    }
 }
 
 /// The ids of the agents that matched an item: from its `Guid` list, and from the legacy
@@ -98,14 +107,51 @@ fn ids(entry: &Value, item: &mut SyncedItem) {
     }
 }
 
-fn is_4k(entry: &Value) -> bool {
-    each(entry, "Media").any(|media| {
-        text(media, "videoResolution").is_some_and(|r| r.eq_ignore_ascii_case("4k"))
+/// Whether an entry has a copy that is not in 4K, and whether it has one in 4K. An entry whose
+/// copies are not described counts as not in 4K.
+fn copies(entry: &Value) -> (bool, bool) {
+    let (mut standard, mut four_k) = (false, false);
+    for media in each(entry, "Media") {
+        if text(media, "videoResolution").is_some_and(|r| r.eq_ignore_ascii_case("4k"))
             || int(media, "width").is_some_and(|w| w >= 3800)
-    })
+        {
+            four_k = true;
+        } else {
+            standard = true;
+        }
+    }
+    (standard || !four_k, four_k)
+}
+
+/// Counts the episodes of every season and series in `found` by the forms they are there in,
+/// which the seasons and series themselves do not say.
+fn count_copies(found: &mut [SyncedItem], episodes: &[Value]) {
+    let mut seasons: HashMap<String, (i32, i32)> = HashMap::new();
+    for episode in episodes {
+        let Some(season) = text(episode, "parentRatingKey") else { continue };
+        let (standard, four_k) = copies(episode);
+        let slot = seasons.entry(season).or_default();
+        slot.0 += i32::from(standard);
+        slot.1 += i32::from(four_k);
+    }
+    let mut shows: HashMap<String, (i32, i32)> = HashMap::new();
+    for season in found.iter_mut().filter(|i| i.kind == "season") {
+        let (standard, four_k) = seasons.get(&season.external_id).copied().unwrap_or_default();
+        season.set_episodes(standard, four_k);
+        if let Some(show) = &season.parent_external_id {
+            let slot = shows.entry(show.clone()).or_default();
+            slot.0 += season.standard_count;
+            slot.1 += season.four_k_count;
+        }
+    }
+    for show in found.iter_mut().filter(|i| i.kind == "show") {
+        let (standard, four_k) = shows.get(&show.external_id).copied().unwrap_or_default();
+        show.set_episodes(standard, four_k);
+    }
 }
 
 fn item(entry: &Value, kind: &'static str) -> Option<SyncedItem> {
+    let (has_standard, is_4k) = copies(entry);
     let mut found = SyncedItem {
         external_id: text(entry, "ratingKey")?,
         parent_external_id: text(entry, "parentRatingKey"),
@@ -115,7 +161,8 @@ fn item(entry: &Value, kind: &'static str) -> Option<SyncedItem> {
         season_number: if kind == "season" { small(entry, "index") } else { None },
         child_count: small(entry, "leafCount").unwrap_or(0),
         viewed_child_count: small(entry, "viewedLeafCount").unwrap_or(0),
-        is_4k: is_4k(entry),
+        is_4k,
+        has_standard,
         play_count: small(entry, "viewCount").unwrap_or(0),
         last_played_at: from_epoch(int(entry, "lastViewedAt")),
         added_at: from_epoch(int(entry, "addedAt")),
@@ -185,23 +232,8 @@ impl ServerApi for Plex {
                     );
                 }
                 if kind == MediaServerLibraryKind::Show {
-                    // A season is in 4K when one of its episodes is; the series when one of its seasons is.
                     let episodes = self.listing(key, Some(EPISODE_TYPE), false).await?;
-                    let in_4k: std::collections::HashSet<String> = episodes
-                        .iter()
-                        .filter(|e| is_4k(e))
-                        .filter_map(|e| text(e, "parentRatingKey"))
-                        .collect();
-                    let mut shows_4k = std::collections::HashSet::new();
-                    for found in out.iter_mut().filter(|i| i.kind == "season") {
-                        if in_4k.contains(&found.external_id) {
-                            found.is_4k = true;
-                            shows_4k.extend(found.parent_external_id.clone());
-                        }
-                    }
-                    for found in out.iter_mut().filter(|i| i.kind == "show") {
-                        found.is_4k = shows_4k.contains(&found.external_id);
-                    }
+                    count_copies(&mut out, &episodes);
                 }
             }
             Some(since) => {
@@ -211,15 +243,23 @@ impl ServerApi for Plex {
                     if found.added_at.is_some_and(|added| added < since) {
                         break;
                     }
+                    let mut read = Vec::new();
                     if child_type.is_some() {
                         for entry in self.children(&found.external_id).await? {
                             if let Some(mut below) = item(&entry, child) {
                                 below.parent_external_id.get_or_insert_with(|| found.external_id.clone());
-                                out.push(below);
+                                read.push(below);
                             }
                         }
                     }
-                    out.push(found);
+                    let episodes = if kind == MediaServerLibraryKind::Show {
+                        self.episodes(&found.external_id).await?
+                    } else {
+                        Vec::new()
+                    };
+                    read.push(found);
+                    count_copies(&mut read, &episodes);
+                    out.extend(read);
                 }
             }
         }

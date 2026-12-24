@@ -6,7 +6,7 @@ use mediarr_db::sea_orm_migration::prelude::*;
 use mediarr_db::sea_orm_migration::schema::*;
 
 pub fn all() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Servers), Box::new(Watches), Box::new(WatchSyncedAt)]
+    vec![Box::new(Servers), Box::new(Watches), Box::new(WatchSyncedAt), Box::new(Copies)]
 }
 
 #[derive(Debug)]
@@ -200,5 +200,63 @@ impl MigrationTrait for WatchSyncedAt {
                 .to_owned(),
         )
         .await
+    }
+}
+
+/// In which forms a title is there: not in 4K, in 4K, or both; and how many episodes of a
+/// season or series are there in each.
+#[derive(Debug)]
+pub struct Copies;
+
+impl MigrationName for Copies {
+    fn name(&self) -> &str {
+        "mediaservers_0004_copies"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Copies {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        for column in [
+            boolean("has_standard").default(true),
+            integer("standard_count").default(0),
+            integer("four_k_count").default(0),
+        ] {
+            m.alter_table(Table::alter().table("media_server_item").add_column(column).to_owned()).await?;
+        }
+        // Until a server is read again, what was known stands for both forms as it did: a film
+        // with a copy in 4K has no other, and the episodes of a series count in either form.
+        let conn = m.get_connection();
+        conn.execute(
+            Query::update()
+                .table("media_server_item")
+                .value("has_standard", false)
+                .and_where(Expr::col("is_4k").eq(true))
+                .and_where(Expr::col("kind").eq("movie")),
+        )
+        .await?;
+        conn.execute(
+            Query::update()
+                .table("media_server_item")
+                .value("standard_count", Expr::col("child_count"))
+                .and_where(Expr::col("kind").is_in(["show", "season"])),
+        )
+        .await?;
+        conn.execute(
+            Query::update()
+                .table("media_server_item")
+                .value("four_k_count", Expr::col("child_count"))
+                .and_where(Expr::col("is_4k").eq(true))
+                .and_where(Expr::col("kind").is_in(["show", "season"])),
+        )
+        .await?;
+        // A library that was never read is read whole by the next sync, a few minutes from now.
+        conn.execute(
+            Query::update()
+                .table("media_server_library")
+                .value("last_scan_at", Option::<chrono::DateTime<chrono::Utc>>::None),
+        )
+        .await?;
+        Ok(())
     }
 }

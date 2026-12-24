@@ -228,7 +228,11 @@ pub struct MediaServerPresence {
     pub server_name: String,
     pub kind: MediaServerKind,
     pub external_id: String,
+    /// There is a copy in 4K; for a series, of at least one episode.
     pub is_4k: bool,
+    /// There is a copy that is not in 4K; for a series, of at least one episode. A title can
+    /// have both.
+    pub has_standard: bool,
     /// For a series: the seasons there are, with how many episodes each has on the server.
     pub seasons: Vec<SeasonPresence>,
     /// For an artist: the albums there are, by MusicBrainz release group.
@@ -248,7 +252,12 @@ pub struct MediaServerPresence {
 #[serde(rename_all = "camelCase")]
 pub struct SeasonPresence {
     pub season: i32,
+    /// Episodes there are, in any form.
     pub episodes: i32,
+    /// Those that are there in a form other than 4K.
+    pub standard_episodes: i32,
+    /// Those that are there in 4K. An episode with a copy of each counts in both.
+    pub four_k_episodes: i32,
     pub watched: i32,
 }
 
