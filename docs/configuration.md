@@ -42,7 +42,7 @@ left empty counts as not set.
 | `--sqlite-path FILE` | `MEDIARR_SQLITE_PATH` | `[database] sqlite-path` | `mediarr.db` | SQLite database file. A relative path is inside the data directory. [Safe mode](#safe-mode), and so an import from other applications, needs it inside the data directory. |
 | `--log-level LEVEL` | `MEDIARR_LOG_LEVEL` | `[log] level` | `info` | Lowest level shown on the console: `trace`, `debug`, `info`, `warn` or `error`. |
 | `--safe-mode [BOOL]` | `MEDIARR_SAFE_MODE` | `safe-mode` | `false` | Run in safe mode. `--safe-mode` alone means `true`. See [Safe mode](#safe-mode). |
-| `--workers N` | `MEDIARR_WORKERS` | `workers` | `4` | How many background commands may run at once, 1 to 64. The update of the [local copies](#local-copies) of metadata, which takes many hours the first time, runs beside them. |
+| `--workers N` | `MEDIARR_WORKERS` | `workers` | `4` | How many background commands may run at once, 1 to 64. With more than one, commands that can go on for hours, such as a refresh of the whole library, together leave one place to the others. The update of the [local copies](#local-copies) of metadata, the look at the downloads, the import of finished ones and the check for new releases take none of them. |
 | `--auth-method METHOD` | `MEDIARR_AUTH_METHOD` | `[auth] method` | the stored setting (`forms`) | Sign-in method: `none`, `basic`, `forms` or `external`. Overrides Settings › Users. |
 | `--trusted-proxy NETWORK` (repeatable) | `MEDIARR_TRUSTED_PROXIES` (comma-separated) | `[auth] trusted-proxies` (list) | none | Address (`192.168.1.2`) or network (`172.30.0.0/24`, `fd00:30::/64`) of a reverse proxy whose forwarded headers are believed. Added to the proxies named in Settings › Users. |
 | `--auth-user-header HEADER` | `MEDIARR_AUTH_USER_HEADER` | `[auth] user-header` | the stored setting (`Remote-User`) | Header a trusted proxy names the signed-in user in, with the `external` method. |
@@ -58,6 +58,7 @@ Other environment variables:
 | `MEDIARR_LIVE_ENV` | Names a read-only services file. See [Read-only services](#read-only-services). |
 | `TZ` | Time zone of schedules, such as the hour of the scheduled backup, where the system does not set one (containers). Log files and the console always write times in UTC, which end in `Z`. |
 | `PATH` | Where `ffprobe`, `ffmpeg`, `fpcalc` and the other [programs Mediarr runs](install.md) are looked for, unless their location is set in Settings. |
+| `MALLOC_ARENA_MAX` | Linux with glibc only: from how many areas the C library hands out memory. Mediarr sets it to `2`, which more than halves the memory it holds with a large library; a number of your own is left as it is. The number counts only from the start of a program, so Mediarr starts itself again once right at the beginning, in place and with the same process id. |
 | `MEDIARR_PACKAGE`, `MEDIARR_PACKAGE_MESSAGE` | For those who package Mediarr, set where it runs or where it is built. The first names what updates it (`docker` in the container image, or the name of a package manager) and turns off [updating in place](install.md#updating-in-place). The second is shown in System › Health; it may start with `Warn:` or `Error:`. |
 | `MEDIARR_DB_CONNECT_LOG` | Development only: names a file where each database connection is recorded. An installation has no use for it. |
 
