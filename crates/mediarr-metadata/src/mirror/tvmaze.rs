@@ -7,7 +7,9 @@
 //!    lookups by the identifiers of other sites, and the plain question for a show;
 //! 2. the full answers (the show with its seasons, cast, other names and pictures, and every
 //!    episode) of every show, asked exactly as Mediarr asks for them, the most followed first;
-//! 3. brought up to date from TVmaze's list of changed shows.
+//! 3. brought up to date from TVmaze's list of changed shows. The list of every show is
+//!    read again now and then for the shows that are gone; its pages can be a day old, so
+//!    that it does not stand in for the list of changes.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -31,6 +33,15 @@ const UNLISTED: &str = "unlisted";
 /// The list of every show is read again this often, which is how a show TVmaze removed is
 /// noticed.
 const LIST_AGAIN: i64 = 30 * 86_400;
+/// The state that says when the read of the list began that `index_page` belongs to.
+const LIST_BEGAN: &str = "list_began";
+/// TVmaze tells what changed in this time. After longer without an update, the list of every
+/// show says what changed.
+const CHANGES_REACH: i64 = 30 * 86_400;
+/// TVmaze's answers can be this old when they are given.
+const ANSWER_AGE: i64 = 3600;
+/// The pages of the list of every show can be this old when they are given.
+const LIST_AGE: i64 = 86_400;
 /// More shows missing from the list than this is not shows having been removed.
 const MOST_REMOVED: usize = 2000;
 
@@ -176,8 +187,20 @@ fn gone(id: &str) -> Batch {
 }
 
 /// Reads the list of every show into the index, from the page an interrupted read reached.
-async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option<u64>> {
-    let mut page: u64 = store.state("index_page").await?.and_then(|p| p.parse().ok()).unwrap_or(0);
+/// Answers how many shows it listed, and when the read began.
+async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option<(u64, i64)>> {
+    let reached = store.state("index_page").await?.and_then(|p| p.parse().ok());
+    let began = store.state(LIST_BEGAN).await?.and_then(|at| at.parse::<i64>().ok());
+    let now = Utc::now().timestamp();
+    let (mut page, began): (u64, i64) = match (reached, began) {
+        // The shows on the pages read already that changed since then can still be asked for.
+        (Some(page), Some(began)) if now - began <= CHANGES_REACH - LIST_AGE => (page, began),
+        _ => {
+            store.clear_state("index_page").await?;
+            store.set_state(LIST_BEGAN, &now.to_string()).await?;
+            (0, now)
+        }
+    };
     let mut listed = 0;
     // Only a read from the first page on tells what the list does not hold.
     let mut on_list = (page == 0).then(HashSet::new);
@@ -202,8 +225,13 @@ async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option
             if let Some(on_list) = &mut on_list {
                 on_list.insert(item.id.clone());
             }
+            let kept = store.item(SHOW, &item.id).await?;
+            // The page is older than what was read of the show since.
+            if kept.as_ref().is_some_and(|(kept, _)| kept["updated"].as_i64() > show["updated"].as_i64()) {
+                continue;
+            }
             // A show read whole keeps its other names; the list does not have them.
-            if let Some((kept, true)) = store.item(SHOW, &item.id).await? {
+            if let Some((kept, true)) = kept {
                 // Changed at TVmaze since it was read whole: it is read whole again.
                 if show["updated"].as_i64() > kept["updated"].as_i64() {
                     match read_show(session, &item.id).await {
@@ -237,9 +265,8 @@ async fn index(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option
         return Ok(None);
     }
     store.clear_state("index_page").await?;
-    store.clear_state(UNLISTED).await?;
     store.set_state("listed_at", &Utc::now().timestamp().to_string()).await?;
-    Ok(Some(listed))
+    Ok(Some((listed, began)))
 }
 
 /// Takes out the shows that are not on the list any more and that TVmaze says it does not
@@ -270,18 +297,12 @@ async fn remove_unlisted(
     Ok(true)
 }
 
-/// Reads again the shows TVmaze says changed since the last update.
-async fn changes(session: &Session, store: &Store, run: &Run<'_>) -> Result<Option<u64>> {
-    let Some(since) = store.state("changes_since").await?.and_then(|s| s.parse::<i64>().ok()) else {
-        return Ok(Some(0));
-    };
-    let age = Utc::now().timestamp() - since;
-    let span = match age {
-        a if a <= 86_400 => "day",
-        a if a <= 7 * 86_400 => "week",
-        a if a <= 30 * 86_400 => "month",
-        // Too long ago: the list is read again whole.
-        _ => return Ok(Some(0)),
+/// Reads again the shows TVmaze says changed since `since`, which is within its reach.
+async fn changes(session: &Session, store: &Store, run: &Run<'_>, since: i64) -> Result<Option<u64>> {
+    let span = match Utc::now().timestamp() - since {
+        age if age <= 86_400 => "day",
+        age if age <= 7 * 86_400 => "week",
+        _ => "month",
     };
     let ask = Ask::get(API, &["updates", "shows"])?.query("since", span);
     let listed: Value = serde_json::from_slice(&session.fetch_raw(&ask, false).await?).map_err(not_json)?;
@@ -362,23 +383,27 @@ pub(super) async fn sync(gateway: &Arc<Gateway>, store: &Store, run: &Run<'_>) -
     let started = Utc::now().timestamp();
     let mut said = Vec::new();
     let since = store.state("changes_since").await?.and_then(|s| s.parse::<i64>().ok());
+    let since = since.filter(|since| started - since <= CHANGES_REACH);
     let listed_at = store.state("listed_at").await?.and_then(|s| s.parse::<i64>().ok());
-    let whole_list = since.is_none()
-        || listed_at.is_none_or(|at| started - at > LIST_AGAIN)
-        || store.state("index_page").await?.is_some();
-    if whole_list {
-        match index(&session, store, run).await? {
-            Some(n) => said.push(format!("{n} shows listed")),
-            None => return Ok(None),
-        }
-    } else {
-        match changes(&session, store, run).await? {
+    if let Some(since) = since {
+        match changes(&session, store, run, since).await? {
             Some(0) => {}
             Some(n) => said.push(format!("{n} changed shows read again")),
             None => return Ok(None),
         }
+        store.set_state("changes_since", &(started - ANSWER_AGE).to_string()).await?;
     }
-    store.set_state("changes_since", &started.to_string()).await?;
+    let whole_list = since.is_none()
+        || listed_at.is_none_or(|at| started - at > LIST_AGAIN)
+        || store.state("index_page").await?.is_some();
+    if whole_list {
+        let Some((listed, began)) = index(&session, store, run).await? else { return Ok(None) };
+        said.push(format!("{listed} shows listed"));
+        // A show can have changed after its page was made.
+        if since.is_none() {
+            store.set_state("changes_since", &(began - LIST_AGE).to_string()).await?;
+        }
+    }
     let Some((read, unread)) = fill(&session, store, run).await? else { return Ok(None) };
     if read > 0 {
         said.push(format!("{read} shows read whole"));
