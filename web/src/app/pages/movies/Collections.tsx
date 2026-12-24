@@ -140,11 +140,11 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
             return (
               <li key={movie.tmdbId} className="w-32 shrink-0 snap-start">
                 {movie.titleId !== null ? (
-                  <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(movie.titleId) }}>
+                  <Link to="/$area/$titleId" params={{ area: type.area, titleId: String(movie.titleId) }} aria-label={movie.title}>
                     {art}
                   </Link>
                 ) : (
-                  <Link to="/$area/metadata/$source/$id" params={{ area: type.area, source: "tmdb", id: String(movie.tmdbId) }}>
+                  <Link to="/$area/metadata/$source/$id" params={{ area: type.area, source: "tmdb", id: String(movie.tmdbId) }} aria-label={movie.title}>
                     {art}
                   </Link>
                 )}
