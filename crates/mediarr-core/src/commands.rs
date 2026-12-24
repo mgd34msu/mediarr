@@ -1207,7 +1207,10 @@ enum Decision {
 ///
 /// 1. With every worker busy, or a command that runs alone running, nothing starts.
 /// 2. A command of a group is passed over while another of its group runs, and a command that
-///    allows one of its name at a time while one of its name runs. Commands behind it may start.
+///    allows one of its name at a time while one of its name runs. Commands of which any number
+///    may run, which are queued by the hundred (a subtitle search for each imported file), are
+///    passed over while they hold every worker but one: that one stays free for the rest, the
+///    scheduled tasks among them. Commands behind a command passed over may start.
 /// 3. A command that runs alone is passed over while a long-running command runs: it could not
 ///    start for a long time, and the commands behind it need not wait for that.
 /// 4. Otherwise a command that runs alone keeps its place while anything runs: it waits, and
@@ -1217,6 +1220,12 @@ fn judge(running: &[Occupied], workers: usize, name: &str, exclusivity: Exclusiv
         return Decision::Hold;
     }
     match exclusivity {
+        Exclusivity::None
+            if running.iter().filter(|r| r.exclusivity == Exclusivity::None).count()
+                >= workers.saturating_sub(1).max(1) =>
+        {
+            Decision::Skip
+        }
         Exclusivity::None => Decision::Run,
         Exclusivity::Type if running.iter().any(|r| r.name == name) => Decision::Skip,
         Exclusivity::Type => Decision::Run,

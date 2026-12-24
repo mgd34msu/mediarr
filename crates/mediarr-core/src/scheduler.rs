@@ -54,6 +54,8 @@ pub struct TaskDefinition {
     pub max_interval: Duration,
     /// Whether the task also runs once at every start of the application.
     pub run_at_start: bool,
+    /// Where the queued command stands among those that wait.
+    pub priority: Priority,
 }
 
 impl TaskDefinition {
@@ -66,7 +68,14 @@ impl TaskDefinition {
             min_interval: Duration::from_secs(60),
             max_interval: DEFAULT_LONGEST_INTERVAL.max(interval),
             run_at_start: false,
+            priority: Priority::Low,
         }
+    }
+
+    /// For a task others wait on, so that it is not the last in line.
+    pub fn priority(mut self, priority: Priority) -> Self {
+        self.priority = priority;
+        self
     }
 
     pub fn at_start(mut self) -> Self {
@@ -465,7 +474,7 @@ impl Scheduler {
         // slow task is never queued twice.
         self.inner
             .commands
-            .push(&task.name, serde_json::json!({}), Priority::Low, Trigger::Scheduled)
+            .push(&task.name, serde_json::json!({}), definition.priority, Trigger::Scheduled)
             .await?;
         Ok(true)
     }
@@ -534,7 +543,7 @@ impl Scheduler {
             if let Err(error) = self
                 .inner
                 .commands
-                .push(definition.command, serde_json::json!({}), Priority::Low, Trigger::System)
+                .push(definition.command, serde_json::json!({}), definition.priority, Trigger::System)
                 .await
             {
                 tracing::error!(%error, task = definition.command, "a task that runs at start could not be queued");
