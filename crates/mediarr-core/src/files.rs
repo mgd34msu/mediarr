@@ -384,6 +384,13 @@ impl MediaFiles {
 
     /// Records a media file.
     pub async fn add(&self, new: NewMediaFile) -> Result<MediaFile> {
+        self.add_as_of(new, mediarr_db::now()).await
+    }
+
+    /// Records a media file that is brought over from another program, where it was added at
+    /// `added_at`: whether a better release of the same quality is still wanted, and whether
+    /// nobody has watched a title for long, goes by the age of its files.
+    pub async fn add_as_of(&self, new: NewMediaFile, added_at: DateTime<Utc>) -> Result<MediaFile> {
         let relative = as_recorded(&self.folder(new.version_id).await?, &new.relative_path).await?;
         let now = mediarr_db::now();
         let new = &new;
@@ -418,7 +425,7 @@ impl MediaFiles {
                     scene_name: Set(new.scene_name.clone()),
                     original_path: Set(new.original_path.clone()),
                     indexer_flags: Set(serde_json::json!(new.indexer_flags)),
-                    added_at: Set(now),
+                    added_at: Set(added_at),
                     updated_at: Set(now),
                     ..Default::default()
                 }
@@ -491,6 +498,23 @@ impl MediaFiles {
             files.push(file);
         }
         Ok(files)
+    }
+
+    /// Puts right when a recorded file was added, as the program it is brought over from says
+    /// (see [`Self::add_as_of`]).
+    pub async fn set_added_at(&self, id: i64, added_at: DateTime<Utc>) -> Result<MediaFile> {
+        let changed = media_file::Entity::update_many()
+            .col_expr(media_file::Column::AddedAt, added_at.into())
+            .col_expr(media_file::Column::UpdatedAt, mediarr_db::now().into())
+            .filter(media_file::Column::Id.eq(id))
+            .exec(self.db.conn())
+            .await?;
+        if changed.rows_affected == 0 {
+            return Err(Error::not_found(format!("media file {id}")));
+        }
+        let file = self.get(id).await?;
+        self.events.publish(MEDIA_FILE_RESOURCE, Action::Updated, Some(id), &file);
+        Ok(file)
     }
 
     /// What can be told of a file from a recorded one, as a new record would carry it.
