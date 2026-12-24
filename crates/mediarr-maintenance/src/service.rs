@@ -45,6 +45,9 @@ const KEPT_RUNS: usize = 30;
 /// How long a run that did something is kept beyond those: the record of what was deleted.
 const KEPT_ACTING_DAYS: i64 = 90;
 
+/// The sources that titles carry ratings from.
+const RATING_SOURCES: [&str; 3] = ["tmdb", "tvmaze", "musicbrainz"];
+
 /// Media types whose titles cleanup rules can delete.
 const CLEANUP_TYPES: [&str; 2] = [mediarr_movies::MEDIA_TYPE, mediarr_tv::MEDIA_TYPE];
 
@@ -413,6 +416,20 @@ impl Maintenance {
                     if rating.source.is_empty() || (rating.below.is_none() && rating.above.is_none()) {
                         return Err(Error::invalid("a rating condition needs a source and a bound"));
                     }
+                    // A rule stored with another source can still be changed or switched off.
+                    if !RATING_SOURCES.contains(&rating.source.as_str()) {
+                        let stored = match except {
+                            Some(id) => input_of(&self.row(id).await?).cleanup.rating,
+                            None => None,
+                        };
+                        if stored.is_none_or(|stored| stored.source != rating.source) {
+                            return Err(Error::invalid(format!(
+                                "no title has a rating from {}; the sources are {}",
+                                rating.source,
+                                RATING_SOURCES.join(", ")
+                            )));
+                        }
+                    }
                 }
             }
         }
@@ -710,14 +727,14 @@ impl Maintenance {
         let started = mediarr_db::now();
         let refused = !dry_run && input.actions.iter().any(|a| a.deletes()) && self.core().fs().safe_mode();
         let found = match input.kind {
-            RuleKind::Stalled => self.stalled_found(&input, started).await,
+            RuleKind::Stalled => self.stalled_found(&input, started).await.map(|found| (found, None)),
             RuleKind::Cleanup => self.cleanup_found(&input, started).await,
         };
         let (status, done, message) = match found {
             Err(error) => {
                 (RunStatus::Failed, Vec::new(), format!("The rule could not look at everything: {error}"))
             }
-            Ok(found) => {
+            Ok((found, note)) => {
                 let remembered = self.grace(row.id, &input, &found, started).await?;
                 let waiting = &remembered.waiting;
                 let mut done = Vec::with_capacity(found.len());
@@ -754,6 +771,9 @@ impl Maintenance {
                 }
                 if let Some(why) = stopped {
                     message.push_str(&format!(", stopped: {why}"));
+                }
+                if let Some(note) = note {
+                    message.push_str(&format!(", {note}"));
                 }
                 (status, done, message)
             }
@@ -1326,7 +1346,12 @@ impl Maintenance {
         )))
     }
 
-    async fn cleanup_found(&self, input: &RuleInput, now: DateTime<Utc>) -> Result<Vec<Found>> {
+    /// The titles that match, and what the report has to say about the conditions.
+    async fn cleanup_found(
+        &self,
+        input: &RuleInput,
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<Found>, Option<String>)> {
         let media_types: Vec<String> = if input.filters.media_types.is_empty() {
             CLEANUP_TYPES
                 .iter()
@@ -1344,6 +1369,7 @@ impl Maintenance {
         }
         let tag_names = self.tag_names().await?;
         let mut out = Vec::new();
+        let (mut looked_at, mut rated) = (false, false);
         for media_type in media_types {
             let titles = self.core().library().all_titles(&media_type).await?;
             let ids: Vec<i64> = titles.iter().map(|t| t.id).collect();
@@ -1359,6 +1385,10 @@ impl Maintenance {
                 };
                 if !cleanup::passes(&input.filters, &facts) {
                     continue;
+                }
+                looked_at = true;
+                if let Some(rating) = &conditions.rating {
+                    rated |= cleanup::rating_of(title, &rating.source).is_some();
                 }
                 if let Some(servers) = &servers {
                     facts.watches = servers
@@ -1390,7 +1420,12 @@ impl Maintenance {
                 });
             }
         }
-        Ok(out)
+        let note = conditions
+            .rating
+            .as_ref()
+            .filter(|_| looked_at && !rated)
+            .map(|rating| format!("no title has a rating from {}", rating.source));
+        Ok((out, note))
     }
 
     async fn act_on_title(&self, input: &RuleInput, title: &Title) -> Vec<ActionResult> {

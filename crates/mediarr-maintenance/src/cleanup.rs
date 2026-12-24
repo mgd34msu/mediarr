@@ -83,7 +83,7 @@ pub fn passes(filters: &Filters, facts: &TitleFacts<'_>) -> bool {
     true
 }
 
-fn rating_of(title: &Title, source: &str) -> Option<f64> {
+pub(crate) fn rating_of(title: &Title, source: &str) -> Option<f64> {
     let ratings = title.data.get("ratings")?.as_object()?;
     let (_, found) = ratings.iter().find(|(name, _)| name.eq_ignore_ascii_case(source))?;
     match found {
