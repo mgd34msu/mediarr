@@ -83,7 +83,10 @@ export function ManualImportPage() {
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [versionChoices, setVersionChoices] = useState<Record<string, VersionChoice>>({});
   const [picking, setPicking] = useState<string | null>(null);
-  const [mode, setMode] = useState<ImportMode>("auto");
+  const [pickedMode, setMode] = useState<ImportMode | null>(null);
+  // A download's client says whether its files must stay; nothing says so of a folder, so
+  // whether they are moved or left there is for the person to say.
+  const mode = view.downloadId !== "" ? (pickedMode ?? "auto") : pickedMode === "auto" ? null : pickedMode;
   const [results, setResults] = useState<ImportFileResult[] | null>(null);
 
   const choiceOf = (candidate: ManualImportCandidate): Choice => choices[candidate.path] ?? { titleId: candidate.titleId, titleName: candidate.titleName };
@@ -255,14 +258,19 @@ export function ManualImportPage() {
                   <Switch label={t("Leave out files already in the library")} checked={filterExisting} onChange={setFilterExisting} />
                 </div>
                 <div className="w-full sm:w-56">
-                  <SelectField label={t("How")} value={mode} onChange={(event) => setMode(event.target.value as ImportMode)}>
-                    <option value="auto">{t("As the download client allows")}</option>
+                  <SelectField label={t("How")} value={mode ?? ""} onChange={(event) => setMode(event.target.value as ImportMode)}>
+                    {mode === null ? (
+                      <option value="" disabled>
+                        {t("Choose: move or copy")}
+                      </option>
+                    ) : null}
+                    {view.downloadId !== "" ? <option value="auto">{t("As the download client allows")}</option> : null}
                     <option value="move">{t("Move")}</option>
                     <option value="copy">{t("Copy or hard link")}</option>
                   </SelectField>
                 </div>
                 <div className="ms-auto">
-                  <Button variant="primary" icon="download" busy={run.isPending} disabled={chosen.length === 0} onClick={() => run.mutate(undefined)}>
+                  <Button variant="primary" icon="download" busy={run.isPending} disabled={chosen.length === 0 || mode === null} onClick={() => run.mutate(undefined)}>
                     {chosen.length > 0 ? t("Import {count}", { count: chosen.length }) : t("Import")}
                   </Button>
                 </div>
