@@ -932,8 +932,9 @@ impl Cardigann {
             {
                 return Ok(releases);
             }
-            let rows_selector = search.rows.selector.selector.as_deref().unwrap_or("");
-            let Some(rows) = json::rows(&parsed, rows_selector) else {
+            let rows_selector =
+                template::apply(search.rows.selector.selector.as_deref().unwrap_or(""), &vars, None)?;
+            let Some(rows) = json::rows(&parsed, &rows_selector) else {
                 if search.rows.missing_attribute_equals_no_results {
                     return Ok(releases);
                 }
