@@ -17,6 +17,91 @@ pub enum FolderState {
     Filled,
 }
 
+/// What the operating system tells a file or folder apart by; two paths that give the same
+/// lead to the same one. Links are followed.
+#[cfg(unix)]
+fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(path)?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// Where that takes an open file, the path the operating system itself gives does as well: it
+/// has the upper and lower case the disk has.
+#[cfg(not(unix))]
+fn identity(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path)
+}
+
+/// Whether names in `folder` that differ only in upper and lower case are one name. Asks for
+/// something that is in the folder by its name with the case turned around. When there is
+/// nothing to ask for, the answer is what is usual on the system.
+fn ignores_case(folder: &Path) -> bool {
+    let turned = |name: &str| -> String {
+        name.chars()
+            .flat_map(|c| {
+                if c.is_lowercase() {
+                    c.to_uppercase().collect::<Vec<_>>()
+                } else {
+                    c.to_lowercase().collect()
+                }
+            })
+            .collect()
+    };
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten().take(100);
+    for name in entries.filter_map(|entry| entry.file_name().into_string().ok()) {
+        let other = turned(&name);
+        if other == name {
+            continue;
+        }
+        // Links that lead nowhere have no identity; the next entry is asked instead.
+        if let Ok(own) = identity(&folder.join(&name)) {
+            return identity(&folder.join(&other)).is_ok_and(|found| found == own);
+        }
+    }
+    cfg!(any(windows, target_os = "macos"))
+}
+
+/// See [`Fs::is_one_place`].
+fn one_place(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (identity(a), identity(b)) {
+        (Ok(a), Ok(b)) => return a == b,
+        // Only one of them is there: the disk does not find it under the other name.
+        (Ok(_), Err(e)) | (Err(e), Ok(_)) if e.kind() == ErrorKind::NotFound => return false,
+        _ => {}
+    }
+    // Neither is there yet. They would be one if their folders are and take the names for one.
+    let (Some(folder_a), Some(folder_b)) = (a.parent(), b.parent()) else { return false };
+    let (Some(name_a), Some(name_b)) = (a.file_name(), b.file_name()) else { return false };
+    if !one_place(folder_a, folder_b) {
+        return false;
+    }
+    if name_a == name_b {
+        return true;
+    }
+    let lower = |name: &std::ffi::OsStr| name.to_string_lossy().to_lowercase();
+    lower(name_a) == lower(name_b)
+        && a.ancestors().skip(1).find(|folder| folder.is_dir()).is_some_and(ignores_case)
+}
+
+/// The path without `.` and `..`, on paper: links are not looked at.
+fn tidy(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 /// What [`Fs::files_below`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FilesBelow {
@@ -213,5 +298,61 @@ impl Fs {
             }
         }
         Ok(left.into_iter().collect())
+    }
+
+    /// Where a path leads once every link in it is followed. Unlike [`Fs::canonicalize`] this
+    /// has an answer for a path that does not exist: what there is of it is followed, and the
+    /// rest is as written. So the answers for two paths can be compared whether or not
+    /// anything is there. Has no time limit of its own.
+    pub async fn real_path(&self, path: &Path) -> PathBuf {
+        let asked = path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            // Also through a link that leads to something that is not there.
+            let followed = crate::resolve(&asked).unwrap_or(asked);
+            for there in followed.ancestors() {
+                // The operating system writes a path in one way only; on Windows that is not
+                // the way it is usually written.
+                if let (Ok(real), Ok(rest)) = (std::fs::canonicalize(there), followed.strip_prefix(there)) {
+                    return if rest.as_os_str().is_empty() { real } else { real.join(rest) };
+                }
+            }
+            followed
+        })
+        .await
+        .unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    /// Whether two paths are one file or folder on disk. Paths that differ only in upper and
+    /// lower case are one where the disk makes no difference between them, whether or not
+    /// anything is there yet. Has no time limit of its own.
+    pub async fn is_one_place(&self, a: &Path, b: &Path) -> bool {
+        let (a, b) = (a.to_path_buf(), b.to_path_buf());
+        tokio::task::spawn_blocking(move || one_place(&a, &b)).await.unwrap_or(false)
+    }
+
+    /// Makes the link that is at `link` anew at `to`, for a folder `from_folder` whose contents
+    /// are moved to `to_folder` file by file. The link at `link` stays.
+    ///
+    /// The new link leads to the same place as the old one: a relative link that leads out of
+    /// the folder becomes a whole path. When that place is in the folder itself, the new link
+    /// leads to where it is moved to. A link that leads nowhere is made anew as well.
+    pub async fn copy_link(
+        &self,
+        link: &Path,
+        to: &Path,
+        from_folder: &Path,
+        to_folder: &Path,
+    ) -> Result<()> {
+        let written = self.read_link(link).await?;
+        // `..` in a link starts from where the folder that holds it really is.
+        let holder = self.real_path(link.parent().unwrap_or(from_folder)).await;
+        let leads_to = tidy(&holder.join(&written));
+        let from_folder = self.real_path(from_folder).await;
+        let target = match leads_to.strip_prefix(&from_folder) {
+            Ok(_) if written.is_relative() => written,
+            Ok(inside) => to_folder.join(inside),
+            Err(_) => leads_to,
+        };
+        self.symlink(&target, to).await
     }
 }
