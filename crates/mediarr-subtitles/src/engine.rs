@@ -2094,7 +2094,7 @@ impl Subtitles {
     }
 
     /// Puts a downloaded subtitle on the blacklist; with `delete_and_search`, deletes its file
-    /// and searches for another.
+    /// and searches for another. A file that is another subtitle by now stays.
     pub async fn blacklist_history(&self, input: SubtitleBlacklistInput) -> Result<SubtitleActionResult> {
         self.core().events().allow_change()?;
         let row = history::Entity::find_by_id(input.history_id)
@@ -2112,10 +2112,18 @@ impl Subtitles {
         let mut message =
             format!("{} subtitles from {provider} are on the blacklist.", language_name(&language));
         if input.delete_and_search {
-            if let Some(path) = row.subtitles_path.as_deref().map(PathBuf::from)
-                && self.core().fs().exists(&path).await
+            // The file may have been changed on the disk since it was last looked at.
+            self.index_media(&media).await?;
+            let mut kept = false;
+            if let Some(path) = row.subtitles_path.as_deref().map(Path::new)
+                && self.core().fs().exists(path).await
             {
-                self.core().fs().remove_file(&path).await?;
+                kept = !self.is_still(&row).await?;
+                if kept {
+                    message.push_str(" The file there now is not known to be that subtitle and was kept.");
+                } else {
+                    self.core().fs().remove_file(path).await?;
+                }
             }
             self.record(
                 &media,
@@ -2125,11 +2133,15 @@ impl Subtitles {
                     provider: Some(provider.clone()),
                     subtitle_id: Some(subtitle_id.clone()),
                     description: message.clone(),
-                    subtitles_path: row.subtitles_path.clone(),
+                    // With its path the record would count as the newest of a file that stays.
+                    subtitles_path: row.subtitles_path.clone().filter(|_| !kept),
                     ..Record::default()
                 },
             )
             .await?;
+            if kept {
+                return Ok(SubtitleActionResult { message, subtitle: None });
+            }
             let found = self.search_media(&media, false).await?;
             message.push(' ');
             message.push_str(&if found.is_empty() {
