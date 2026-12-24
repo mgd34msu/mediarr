@@ -1238,7 +1238,12 @@ impl Maintenance {
         }
         // Out of the client, it is gone for every version.
         if input.actions.contains(&Action::RemoveFromClient) {
-            out.retain(|found| !needed.contains(&found.key));
+            for found in out.iter_mut().filter(|found| needed.contains(&found.key)) {
+                found.excluded.get_or_insert_with(|| {
+                    "another title or version that this rule does not match still waits for this download"
+                        .into()
+                });
+            }
         }
         Ok(out)
     }
