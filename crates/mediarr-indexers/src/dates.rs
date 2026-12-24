@@ -387,7 +387,8 @@ pub fn parse_dotnet_exact(input: &str, format: &str, now: DateTime<Utc>) -> Opti
                 let v = if n <= 2 {
                     take_digits(&s, &mut pos, if n == 1 { 1 } else { 2 }, 2)?
                 } else {
-                    take_digits(&s, &mut pos, 4, 5)?
+                    // Four digits and no more: sites write the hour straight after the year.
+                    take_digits(&s, &mut pos, 4, if n >= 5 { 5 } else { 4 })?
                 };
                 year = Some(if n <= 2 { if v < 50 { 2000 + v } else { 1900 + v } } else { v });
                 date_given = true;
