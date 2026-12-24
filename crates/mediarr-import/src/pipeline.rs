@@ -1688,7 +1688,7 @@ impl Pipeline {
         // import script puts the file at its final place itself: an old file that is in its way
         // there is set aside until the script is done.
         let fs = self.core.fs();
-        let mut scripted = None;
+        let (mut scripted, mut made_anew) = (None, Vec::new());
         if settings.use_script_import && !settings.script_import_path.trim().is_empty() {
             let mut note = script::set_aside(fs, &version, &replaced, &source, &relative).await?;
             let placing = Placing {
@@ -1703,6 +1703,7 @@ impl Pipeline {
                 destination: &destination,
                 request,
             };
+            let extras = crate::extras::before_script(self, version.id, &replaced).await;
             let done = match self.write_note(version.id, &note).await {
                 Ok(()) => self.script_import(&placing).await,
                 Err(error) => Err(error),
@@ -1719,11 +1720,15 @@ impl Pipeline {
             }
             written?;
             scripted = done?.map(|done| (done, note));
+            if scripted.is_some() {
+                made_anew = crate::extras::made_since(fs, extras).await;
+            }
         }
         let deleted;
         let moved = match &scripted {
             Some((done, note)) => {
                 crate::extras::keep(self, version.id, &done.extra_files).await;
+                crate::extras::keep(self, version.id, &made_anew).await;
                 match self.delete_replaced(detail, &version, &title, &replaced, &formats, &[&done.file]).await
                 {
                     Ok(gone) => deleted = gone,
@@ -1811,6 +1816,9 @@ impl Pipeline {
         if let Some((done, _)) = &scripted {
             self.remove_note(version.id).await;
             crate::extras::record_made(self, &version, &record, &done.file, &done.extra_files).await;
+            if let Some(folder) = destination.parent().filter(|_| !made_anew.is_empty()) {
+                crate::extras::record_beside(self, &version, folder).await;
+            }
         }
         if settings.import_extra_files && !scripted.is_some_and(|(done, _)| done.leave_extras) {
             crate::extras::import_extras(self, &local, &record, request).await;
