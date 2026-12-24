@@ -248,7 +248,8 @@ pub struct Exclusions {
     pub title_ids: Vec<i64>,
     /// Titles carrying one of these tags.
     pub tag_ids: Vec<i64>,
-    /// Titles a user has a request open for: pending, approved or partly available.
+    /// Titles a user has a request open for: pending, approved or partly available. For
+    /// cleanup rules; a rule for stalled downloads has this off.
     pub active_requests: bool,
     /// Titles a user requested in this many days.
     #[schema(required = true)]

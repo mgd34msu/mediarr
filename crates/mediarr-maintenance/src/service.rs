@@ -86,6 +86,15 @@ fn kind_of(row: &rule::Model) -> RuleKind {
     RuleKind::parse(&row.kind).unwrap_or_default()
 }
 
+/// A download of a requested title is running because of the request, and whoever asked is
+/// waiting for it: rules for downloads do not keep their hands off it for that.
+fn without_request_guard(kind: RuleKind, mut exclusions: Exclusions) -> Exclusions {
+    if kind == RuleKind::Stalled {
+        exclusions.active_requests = false;
+    }
+    exclusions
+}
+
 fn input_of(row: &rule::Model) -> RuleInput {
     let definition: Definition = serde_json::from_value(row.definition.clone()).unwrap_or_default();
     RuleInput {
@@ -99,7 +108,7 @@ fn input_of(row: &rule::Model) -> RuleInput {
         stalled: definition.stalled,
         cleanup: definition.cleanup,
         filters: definition.filters,
-        exclusions: definition.exclusions,
+        exclusions: without_request_guard(kind_of(row), definition.exclusions),
         actions: definition.actions,
         add_import_exclusion: definition.add_import_exclusion,
     }
@@ -373,6 +382,7 @@ impl Maintenance {
             }
         }
         days_in(input.exclusions.requested_within_days, "the request window")?;
+        input.exclusions = without_request_guard(input.kind, input.exclusions);
         Ok(input)
     }
 
