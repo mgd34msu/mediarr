@@ -9,6 +9,7 @@ use mediarr_core::announce::{Announcement, AnnouncementKind, Body, NoticeRecipie
 use mediarr_core::events::{Action, EventBus};
 use mediarr_db::Db;
 use serde_json::{Map, Value};
+use tokio::sync::mpsc;
 
 use crate::error::{Error, Result};
 use crate::fields::{self, Field, MASK};
@@ -37,6 +38,15 @@ struct Inner {
     started: DateTime<Utc>,
     /// One for each notification that renews its sign-in; see [`Notifications::held`].
     turns: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    /// The queue of each notification that was sent anything; see [`Notifications::worker`].
+    queues: Mutex<HashMap<i64, mpsc::UnboundedSender<Queued>>>,
+}
+
+/// An announcement waiting to be sent through one notification.
+struct Queued {
+    /// When the notification was added: the id of a removed one may be given out again.
+    created_at: DateTime<Utc>,
+    announcement: Arc<Announcement>,
 }
 
 #[derive(Clone)]
@@ -145,6 +155,7 @@ impl Notifications {
                 ctx: parts.ctx,
                 started: mediarr_db::now(),
                 turns: Mutex::default(),
+                queues: Mutex::default(),
             }),
         }
     }
@@ -283,6 +294,7 @@ impl Notifications {
         self.inner.events.allow_change()?;
         self.inner.store.delete(id).await?;
         self.inner.turns.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        self.inner.queues.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         self.inner.events.deleted(RESOURCE, id);
         Ok(())
     }
@@ -498,8 +510,8 @@ impl Notifications {
         }
     }
 
-    /// Tells every notification that wants it about `announcement`, all at once.
-    pub async fn deliver(&self, announcement: &Announcement) {
+    /// Puts `announcement` in the queue of every notification that wants it.
+    async fn hand_out(&self, announcement: Arc<Announcement>) {
         let stored = match self.inner.store.all().await {
             Ok(stored) => stored,
             Err(error) => {
@@ -507,18 +519,59 @@ impl Notifications {
                 return;
             }
         };
-        let now = mediarr_db::now();
-        let due: Vec<&Stored> =
-            stored.iter().filter(|s| wanted(s, announcement) && !s.blocked(now)).collect();
-        // Nothing is sent in safe mode: no request reaches a service that was not registered
-        // to be read, and no program is run.
+        let due: Vec<&Stored> = stored.iter().filter(|s| wanted(s, &announcement)).collect();
         if self.inner.ctx.fs.safe_mode() {
             if !due.is_empty() {
                 tracing::info!(kind = announcement.kind().as_str(), "safe mode: notifications are not sent");
             }
             return;
         }
-        futures_util::future::join_all(due.into_iter().map(|s| self.deliver_to(s, announcement))).await;
+        let mut queues = self.inner.queues.lock().unwrap_or_else(|e| e.into_inner());
+        for stored in due {
+            let id = stored.row.id;
+            let queued = Queued { created_at: stored.row.created_at, announcement: announcement.clone() };
+            let queue = queues.entry(id).or_insert_with(|| self.worker(id));
+            // A worker that is gone, which only a panic in a target does, is replaced.
+            if let Err(unsent) = queue.send(queued) {
+                let queue = self.worker(id);
+                let _ = queue.send(unsent.0);
+                queues.insert(id, queue);
+            }
+        }
+    }
+
+    /// The queue of one notification, sent from one message at a time in the order they were
+    /// put in: services limit how fast they are written to, and a slow one holds up nobody
+    /// but itself.
+    fn worker(&self, id: i64) -> mpsc::UnboundedSender<Queued> {
+        let (queue, mut queued) = mpsc::unbounded_channel::<Queued>();
+        let service = self.clone();
+        tokio::spawn(async move {
+            while let Some(queued) = queued.recv().await {
+                service.deliver(id, &queued).await;
+            }
+        });
+        queue
+    }
+
+    /// Sends what was queued, as the notification is by now: it may have been changed,
+    /// removed or left alone while the message waited.
+    async fn deliver(&self, id: i64, queued: &Queued) {
+        let (stored, _turn) = match self.held(id).await {
+            Ok(held) => held,
+            Err(Error::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(%error, notification = id, "a notification could not be read");
+                return;
+            }
+        };
+        if stored.row.created_at == queued.created_at
+            && wanted(&stored, &queued.announcement)
+            && !stored.blocked(mediarr_db::now())
+            && !self.inner.ctx.fs.safe_mode()
+        {
+            self.deliver_to(&stored, &queued.announcement).await;
+        }
     }
 
     /// Sends a request notice to each user it is for that the kind can reach one by one.
@@ -562,8 +615,6 @@ impl Notifications {
 
     async fn deliver_to(&self, stored: &Stored, announcement: &Announcement) {
         let id = stored.row.id;
-        let Ok((stored, _turn)) = self.held(id).await else { return };
-        let stored = &stored;
         let outcome = match self
             .kind_of(&stored.row.implementation)
             .and_then(|kind| (kind.build)(&stored.row.settings))
@@ -622,18 +673,27 @@ impl Notifications {
     pub fn start(&self) {
         let service = self.clone();
         let mut announcements = self.inner.events.subscribe_announcements();
+        let (heard, mut waiting) = mpsc::unbounded_channel();
+        // Listening does nothing but listen, so that a burst is not lost while the database
+        // is read.
         tokio::spawn(async move {
             loop {
                 match announcements.recv().await {
                     Ok(announcement) => {
-                        let service = service.clone();
-                        tokio::spawn(async move { service.deliver(&announcement).await });
+                        if heard.send(announcement).is_err() {
+                            break;
+                        }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
                         tracing::warn!(missed, "notifications fell behind and missed announcements");
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some(announcement) = waiting.recv().await {
+                service.hand_out(announcement).await;
             }
         });
     }
