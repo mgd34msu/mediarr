@@ -1,0 +1,156 @@
+//! Questions about folders on disk, each answered within a time limit.
+//!
+//! A folder can be on a share whose server no longer answers. Whoever asks such a share waits
+//! without end, and keeps a thread of the process waiting too. So a question that takes too
+//! long is given up, and a folder that did not answer is not asked again until the question
+//! that hangs has come back. Work that asks the same folder for every title would otherwise
+//! wait for each of them, and in the end use up the threads.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mediarr_fs::{FolderState, Fs};
+
+/// How long a folder may take to answer before it is given up.
+pub const ANSWER_TIME_LIMIT: Duration = Duration::from_secs(20);
+
+/// How two folders lie to each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    Is,
+    IsInside,
+    Contains,
+}
+
+impl std::fmt::Display for Relation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Relation::Is => "is",
+            Relation::IsInside => "is inside",
+            Relation::Contains => "contains",
+        })
+    }
+}
+
+/// How two folders lie to each other going by their paths as written, if they have anything
+/// to do with each other.
+pub fn relation(path: &Path, other: &Path) -> Option<Relation> {
+    if path == other {
+        Some(Relation::Is)
+    } else if path.starts_with(other) {
+        Some(Relation::IsInside)
+    } else if other.starts_with(path) {
+        Some(Relation::Contains)
+    } else {
+        None
+    }
+}
+
+/// Whether one of the texts begins with the other when upper and lower case do not count.
+fn begins_alike(a: &str, b: &str) -> bool {
+    let mut a = a.chars().flat_map(char::to_lowercase);
+    let mut b = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) if x != y => return false,
+            (Some(_), Some(_)) => {}
+            _ => return true,
+        }
+    }
+}
+
+/// Asks the disk about folders. Cheap to clone; all clones know which folders do not answer.
+#[derive(Debug, Clone)]
+pub struct Folders {
+    fs: Fs,
+    limit: Duration,
+    /// Folders that did not answer in time, with the question that is still waiting.
+    silent: Arc<Mutex<HashMap<PathBuf, tokio::task::AbortHandle>>>,
+}
+
+impl Folders {
+    pub fn new(fs: Fs) -> Self {
+        Self { fs, limit: ANSWER_TIME_LIMIT, silent: Arc::default() }
+    }
+
+    fn is_silent(&self, folder: &Path) -> bool {
+        let mut silent = self.silent.lock().unwrap_or_else(|e| e.into_inner());
+        silent.retain(|_, question| !question.is_finished());
+        silent.keys().any(|known| folder.starts_with(known))
+    }
+
+    /// The answer to a question about `folder`, or nothing when it does not answer in time.
+    async fn ask<T: Send + 'static>(
+        &self,
+        folder: &Path,
+        question: impl Future<Output = T> + Send + 'static,
+    ) -> Option<T> {
+        if self.is_silent(folder) {
+            return None;
+        }
+        let mut asked = tokio::spawn(question);
+        match tokio::time::timeout(self.limit, &mut asked).await {
+            Ok(answer) => answer.ok(),
+            Err(_) => {
+                tracing::warn!(folder = %folder.display(), "a folder does not answer; is its server away?");
+                let mut silent = self.silent.lock().unwrap_or_else(|e| e.into_inner());
+                silent.insert(folder.to_path_buf(), asked.abort_handle());
+                None
+            }
+        }
+    }
+
+    /// Whether a folder is missing, empty or filled, or why that cannot be said. Reads one
+    /// entry of the folder at most.
+    pub async fn state(&self, folder: &Path) -> std::result::Result<FolderState, String> {
+        let (fs, path) = (self.fs.clone(), folder.to_path_buf());
+        match self.ask(folder, async move { fs.folder_state(&path).await }).await {
+            Some(Ok(state)) => Ok(state),
+            Some(Err(mediarr_fs::FsError::Io { source, .. })) => Err(source.to_string()),
+            Some(Err(error)) => Err(error.to_string()),
+            None => Err(format!("it did not answer within {} seconds", self.limit.as_secs())),
+        }
+    }
+
+    /// Where a path leads once every link in it is followed; what does not exist stays as it is
+    /// written. A folder that does not answer stays as it is written, too.
+    pub async fn real(&self, path: &Path) -> PathBuf {
+        let (fs, asked) = (self.fs.clone(), path.to_path_buf());
+        self.ask(path, async move { fs.real_path(&asked).await }).await.unwrap_or_else(|| path.to_path_buf())
+    }
+
+    /// How two folders lie to each other on disk: links are followed, and upper and lower case
+    /// count only where the disk tells them apart.
+    pub async fn relation(&self, path: &Path, other: &Path) -> Option<Relation> {
+        self.relation_of_real(&self.real(path).await, &self.real(other).await).await
+    }
+
+    /// As [`Folders::relation`], for two paths that links were already followed in (see
+    /// [`Folders::real`]). Asks the disk only when the paths differ in nothing but upper and
+    /// lower case, so it can be asked for every folder of a library.
+    pub async fn relation_of_real(&self, path: &Path, other: &Path) -> Option<Relation> {
+        if let Some(found) = relation(path, other) {
+            return Some(found);
+        }
+        if !begins_alike(&path.to_string_lossy(), &other.to_string_lossy()) {
+            return None;
+        }
+        let (depth, other_depth) = (path.components().count(), other.components().count());
+        let (outer, inner, found) = match depth.cmp(&other_depth) {
+            std::cmp::Ordering::Less => (path, other, Relation::Contains),
+            std::cmp::Ordering::Equal => (path, other, Relation::Is),
+            std::cmp::Ordering::Greater => (other, path, Relation::IsInside),
+        };
+        let outer = outer.to_path_buf();
+        let head: PathBuf = inner.components().take(depth.min(other_depth)).collect();
+        if head.to_string_lossy().to_lowercase() != outer.to_string_lossy().to_lowercase() {
+            return None;
+        }
+        let fs = self.fs.clone();
+        let asked = outer.clone();
+        let one = self.ask(&asked, async move { fs.is_one_place(&head, &outer).await }).await;
+        one.unwrap_or(false).then_some(found)
+    }
+}
