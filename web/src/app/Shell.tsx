@@ -24,8 +24,9 @@ const AREAS_IN_BAR = 3;
 
 const item =
   "flex items-center gap-3 rounded-lg px-3 text-ink-muted hover:bg-surface-raised hover:text-ink data-[status=active]:bg-surface-raised data-[status=active]:text-ink";
-// In the sidebar: icon over a short label on a tablet, icon beside the label on a desktop.
-const sideItem = cn(item, "min-h-11 py-2 md:flex-col md:gap-1 md:px-1 md:text-center md:text-xs lg:flex-row lg:gap-3 lg:px-3 lg:text-start lg:text-sm");
+// In the sidebar: icon over a short label on a tablet, icon beside the label on a desktop. A
+// window too low for all of them scrolls them; none gives up a part of its height.
+const sideItem = cn(item, "min-h-11 shrink-0 py-2 md:flex-col md:gap-1 md:px-0 md:text-center md:text-xs md:tracking-tight md:hyphens-auto lg:flex-row lg:gap-3 lg:px-3 lg:text-start lg:text-sm lg:tracking-normal lg:hyphens-manual");
 const barItem = "flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 text-xs text-ink-muted data-[status=active]:text-accent";
 const sheetItem = cn(item, "min-h-12 text-base");
 
@@ -131,11 +132,11 @@ interface NavLink {
   count?: number;
 }
 
-/** The number beside a place in the navigation. */
+/** The number beside a place in the navigation: at the end of its line, or beside its icon where that stands over the label. */
 function NavCount({ count }: { count: number | undefined }) {
   if (!count) return null;
   return (
-    <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-xs font-semibold text-on-accent md:absolute md:-top-1 md:-end-2 lg:static">
+    <span className="ms-auto inline-flex min-w-5 items-center justify-center rounded-full bg-accent px-1.5 text-xs font-semibold text-on-accent md:absolute md:-top-1 md:start-full md:ms-0.5 md:w-max lg:static">
       {count > 99 ? "99+" : count}
     </span>
   );
@@ -224,7 +225,7 @@ function Sidebar({ areas, issues, version, loading }: { areas: Areas; issues: He
         <Icon name="library" className="size-6 shrink-0 text-accent" />
         <span className="text-lg font-semibold md:hidden lg:inline">{instanceName}</span>
       </div>
-      <div className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
+      <div className="flex flex-1 flex-col gap-1 overflow-y-auto p-2 md:px-1 lg:px-2">
         {nav.requesting.map((link) => (
           <Link key={link.label} to={link.to} activeOptions={{ exact: link.exact ?? false }} className={sideItem}>
             <Icon name={link.icon} />
