@@ -10,7 +10,6 @@ use std::time::Duration;
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::entity::root_folder;
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, relative_to};
-use mediarr_core::folders::Relation;
 use mediarr_core::media::library::{Item, TitleDetail, Version, VersionChange};
 use mediarr_core::media_info::SCHEMA_REVISION;
 use mediarr_core::{Error, Result};
@@ -240,8 +239,10 @@ impl Pipeline {
             self.scan_missing_folder(detail, version, recorded, &mut result).await?;
             return Ok(result);
         }
-        let found = self.files_in(kind, folder).await?;
-        let kept = self.check_recorded(detail, version, recorded, &found, &mut result).await?;
+        let mut found = self.files_in(kind, folder).await?;
+        let others = self.folders_of_others(version, &found).await?;
+        let kept = self.check_recorded(detail, version, recorded, &found, &others, &mut result).await?;
+        found.retain(|path| !path.parent().is_some_and(|folder| others.contains(folder)));
         self.analyze_again(&kept, &mut result).await?;
         self.record_unknown(detail, version, &kept, &found, &mut result).await?;
         let now_recorded = self.core().files().of_version(version.id).await?;
@@ -319,14 +320,16 @@ impl Pipeline {
     }
 
     /// Forgets the recorded files that are no longer on disk, and says which are left. A file
-    /// that is there but is an extra by its name, or a second file of a film, only loses its
-    /// record when a scan made it: the title goes on without it.
+    /// that is there but is an extra by its name, a second file of a film, or in one of the
+    /// folders `others`, which are another title's or version's, only loses its record when a scan
+    /// made it: the title goes on without it.
     async fn check_recorded(
         &self,
         detail: &TitleDetail,
         version: &Version,
         recorded: Vec<MediaFile>,
         found: &[PathBuf],
+        others: &HashSet<PathBuf>,
         result: &mut ScanResult,
     ) -> Result<Vec<MediaFile>> {
         let kind = self.handler(&detail.title.media_type)?.kind();
@@ -357,6 +360,12 @@ impl Pipeline {
                 && fs.exists(path).await
             {
                 self.drop_record(file, "is an extra by its name", result).await?;
+                continue;
+            }
+            if path.parent().is_some_and(|folder| others.contains(folder))
+                && was_found_here(version, &roots, file)
+            {
+                self.drop_record(file, "lies in the folder of another title or version", result).await?;
                 continue;
             }
             kept.push(file.clone());
@@ -457,7 +466,6 @@ impl Pipeline {
                 unknown.push(path.clone());
             }
         }
-        self.leave_to_others(version, &mut unknown).await?;
         if kind == ReleaseKind::Movie {
             self.leave_the_film(detail, version, recorded, &mut unknown, result).await?;
         }
@@ -497,20 +505,6 @@ impl Pipeline {
         {
             group.accepted(detail, version, &accepted).await;
         }
-        Ok(())
-    }
-
-    /// Takes the files out that lie in the folder of another title or version, which can lie in
-    /// this one.
-    async fn leave_to_others(&self, version: &Version, unknown: &mut Vec<PathBuf>) -> Result<()> {
-        let folder = Path::new(&version.path);
-        // Only files in a folder below can be in one, so most titles need not ask.
-        if unknown.iter().all(|path| path.parent() == Some(folder)) {
-            return Ok(());
-        }
-        let mut others = self.core().library().versions_inside(folder, None).await?;
-        others.retain(|other| other.relation == Relation::Contains);
-        unknown.retain(|path| !others.iter().any(|other| path.starts_with(&other.path)));
         Ok(())
     }
 
