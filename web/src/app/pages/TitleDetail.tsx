@@ -815,7 +815,22 @@ function Detail({
     done: (results) => scanText(results),
     failed: t("The folders were not scanned."),
   });
-  const search = useAction(() => apiPost("/release/search/automatic", { titleId: title.id }), {
+  // Once for each version that is monitored, or for each when none is: a search that names no
+  // version looks for the first one only.
+  const searchVersions = async () => {
+    const monitored = title.versions.filter((version) => version.monitored);
+    let failure: unknown = null;
+    for (const version of monitored.length > 0 ? monitored : title.versions) {
+      try {
+        await apiPost("/release/search/automatic", { titleId: title.id, versionId: version.id });
+      } catch (error) {
+        // The other versions are still looked for.
+        failure ??= error;
+      }
+    }
+    if (failure !== null) throw failure;
+  };
+  const search = useAction(searchVersions, {
     refresh: ["queue", "history"],
     done: () => t("Searched for {name}", { name: title.name }),
     failed: t("The search did not run."),
