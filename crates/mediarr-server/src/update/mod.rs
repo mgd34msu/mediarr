@@ -1325,17 +1325,22 @@ async fn rollback(fs: &Fs, config: &Config, pending: Pending, reason: String) {
                         fs.copy(&with_suffix(&copy.copy, "-wal"), &wal_tmp).await?;
                     }
                     // The write-ahead log and shared-memory file go with the main file: the
-                    // live ones must be gone before the restored main file takes their place.
+                    // live ones are removed first, then the saved main file is put in place,
+                    // and only then its log. The main file is renamed before its log so that
+                    // an interruption between the two renames leaves a whole main file with no
+                    // log, which opens as a consistent, slightly older database; the other
+                    // order would leave the main file paired with a log from the saved database
+                    // and replay those pages onto it, mixing two databases into corruption.
                     for suffix in ["-wal", "-shm"] {
                         let file = with_suffix(&copy.live, suffix);
                         if fs.exists(&file).await {
                             fs.remove_file(&file).await?;
                         }
                     }
+                    fs.rename(&main_tmp, &copy.live).await?;
                     if copy.wal {
                         fs.rename(&wal_tmp, &with_suffix(&copy.live, "-wal")).await?;
                     }
-                    fs.rename(&main_tmp, &copy.live).await?;
                     Ok::<(), mediarr_fs::FsError>(())
                 };
                 match put_back.await {
