@@ -10,7 +10,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use mediarr_core::Core;
@@ -332,12 +332,33 @@ pub async fn authenticate(State(core): State<Core>, mut request: Request, next: 
     // socket from these so that a sign-out, a disabled account or lowered permissions take
     // effect on a connection that is already open (see `crate::api::events`).
     request.extensions_mut().insert(credentials);
+    // The API key was read above; take it out of the address so that a handler whose query
+    // refuses fields it does not know does not turn the request away for the `apikey` parameter
+    // that Newznab-style clients put there.
+    if let Some(address) = without_api_key(request.uri()) {
+        *request.uri_mut() = address;
+    }
     let mut response = next.run(request).await;
     // Let the guard send the cross-origin headers for this answer: a valid key authorised it.
     if key_authorised {
         response.extensions_mut().insert(crate::guard::ApiKeyCors);
     }
     response
+}
+
+/// The address without the API key in it, when it has one. The key was read; an operation that
+/// refuses parameters it does not know would refuse it too.
+fn without_api_key(address: &Uri) -> Option<Uri> {
+    let query = address.query()?;
+    let is_key = |pair: &&str| {
+        let name = pair.split_once('=').map_or(*pair, |(name, _)| name);
+        name.eq_ignore_ascii_case("apikey")
+    };
+    query.split('&').find(is_key)?;
+    let kept: Vec<&str> = query.split('&').filter(|pair| !is_key(pair)).collect();
+    let path = address.path();
+    let without = if kept.is_empty() { path.to_string() } else { format!("{path}?{}", kept.join("&")) };
+    without.parse().ok()
 }
 
 /// The Newznab and Torznab addresses: a program with an API key of a user who manages the
