@@ -424,7 +424,7 @@ impl Mailbox {
         let raw = raw.trim();
         let (name, address) = match (raw.rfind('<'), raw.ends_with('>')) {
             (Some(open), true) => {
-                let name = raw[..open].trim().trim_matches('"').trim().to_string();
+                let name = unquoted(raw[..open].trim());
                 ((!name.is_empty()).then_some(name), raw[open + 1..raw.len() - 1].trim().to_string())
             }
             _ => (None, raw.to_string()),
@@ -487,9 +487,26 @@ fn encode_words(text: &str) -> String {
     words.iter().map(|w| format!("=?UTF-8?B?{}?=", BASE64.encode(w))).collect::<Vec<_>>().join("\r\n ")
 }
 
+/// A display name as it was meant: without the quotes around it, if it was written with them.
+fn unquoted(name: &str) -> String {
+    let Some(inside) = name.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) else {
+        return name.to_string();
+    };
+    let mut out = String::new();
+    let mut chars = inside.chars();
+    while let Some(c) = chars.next() {
+        out.push(if c == '\\' { chars.next().unwrap_or(c) } else { c });
+    }
+    out.trim().to_string()
+}
+
+/// A display name in an address header. Anything but letters, digits and spaces could be read
+/// as the syntax of the header (a comma ends an address), so such a name is quoted.
 fn encode_phrase(name: &str) -> String {
     if name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') {
         name.to_string()
+    } else if name.is_ascii() && !name.chars().any(char::is_control) && name.len() <= 900 {
+        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
     } else {
         encode_words(name)
     }
