@@ -331,6 +331,10 @@ pub fn router(core: Core) -> Router {
     // While changes are not accepted (a backup being loaded, and after that until the
     // restart), every request that would change something is refused, whichever it is.
     let api = api::router()
+        // Closest to the handler: once a change is allowed and who asks is known, run it to the
+        // end even if the caller's connection drops, so a long move or import is never left
+        // half done.
+        .layer(axum::middleware::from_fn(api::finish_changes))
         .layer(axum::middleware::from_fn_with_state(
             core.clone(),
             api::system::refuse_changes_when_none_are_accepted,
@@ -556,6 +560,9 @@ async fn serve_opened(
     if let Some(https) = https {
         let _ = https.await;
     }
+    // Changes that outlived their request (a move or import whose caller left) run against a
+    // live core; give them a moment to finish before it is stopped.
+    api::wait_for_finishing_changes(Duration::from_secs(20)).await;
     core.stop(Duration::from_secs(20)).await;
     // The last things this run reports, said while the stored log still takes them: closing
     // the core is what writes them out and ends the stored log.
