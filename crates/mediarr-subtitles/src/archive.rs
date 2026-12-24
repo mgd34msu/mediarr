@@ -11,6 +11,16 @@ use crate::video::{Guess, Video};
 
 /// The most an archive member may unpack to.
 const MEMBER_LIMIT: u64 = 64 * 1024 * 1024;
+/// The most that is kept of one archive, the archives inside it included. Anyone can upload an
+/// archive to a subtitle site, and a small one can unpack to very much.
+const TOTAL_LIMIT: u64 = 100 * 1024 * 1024;
+/// The most files taken out of one archive, the archives inside it included.
+const FILE_LIMIT: usize = 1000;
+/// The most that may be decoded only to get past files that are not kept, in the archives
+/// whose files are compressed as one stream.
+const PASS_LIMIT: u64 = 1024 * 1024 * 1024;
+/// The most memory one decoder may take for its dictionary.
+const DICTIONARY_LIMIT: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -48,14 +58,66 @@ pub fn is_subtitle_name(name: &str) -> bool {
     SubFormat::from_extension(ext).is_some() || ext == "sub" || ext == "txt"
 }
 
-/// The subtitle files in the archive. Nested archives are opened as well.
+/// The subtitle files in the archive. Nested archives are opened as well. Only these are
+/// unpacked, and only as much of them as [`TOTAL_LIMIT`] and [`FILE_LIMIT`] allow.
 pub fn members(bytes: &[u8]) -> Result<Vec<Member>, String> {
-    let mut out = Vec::new();
-    collect(bytes, "", 0, &mut out)?;
-    Ok(out)
+    let work = || {
+        let mut out = Vec::new();
+        let mut budget = Budget { bytes: TOTAL_LIMIT, files: FILE_LIMIT };
+        collect(bytes, "", 0, &mut budget, &mut out)?;
+        Ok(out)
+    };
+    // Unpacking a large archive takes a while: the runtime moves its other work off this
+    // thread meanwhile. Only a runtime with several threads can do that.
+    let runtime = tokio::runtime::Handle::try_current();
+    if runtime.is_ok_and(|r| r.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread) {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    }
 }
 
-fn collect(bytes: &[u8], prefix: &str, depth: u8, out: &mut Vec<Member>) -> Result<(), String> {
+/// What may still be unpacked of one archive.
+struct Budget {
+    bytes: u64,
+    files: usize,
+}
+
+impl Budget {
+    /// The size the next file may have.
+    fn file_limit(&self) -> u64 {
+        if self.files == 0 { 0 } else { self.bytes.min(MEMBER_LIMIT) }
+    }
+
+    /// Reads one file. `None` when it is larger than what may still be unpacked; what was read
+    /// of it counts all the same.
+    fn read(&mut self, from: impl Read) -> std::io::Result<Option<Vec<u8>>> {
+        let limit = self.file_limit();
+        let mut data = Vec::new();
+        let read = from.take(limit + 1).read_to_end(&mut data);
+        let fits = data.len() as u64 <= limit;
+        self.bytes = self.bytes.saturating_sub(data.len() as u64);
+        read?;
+        if !fits {
+            return Ok(None);
+        }
+        self.files = self.files.saturating_sub(1);
+        Ok(Some(data))
+    }
+}
+
+/// Whether a member is worth unpacking: a subtitle, or an archive that may hold some.
+fn wanted(name: &str) -> bool {
+    is_subtitle_name(name) || kind_of_name(name)
+}
+
+fn collect(
+    bytes: &[u8],
+    prefix: &str,
+    depth: u8,
+    budget: &mut Budget,
+    out: &mut Vec<Member>,
+) -> Result<(), String> {
     let Some(kind) = kind(bytes) else {
         return Ok(());
     };
@@ -71,8 +133,10 @@ fn collect(bytes: &[u8], prefix: &str, depth: u8, out: &mut Vec<Member>) -> Resu
                 }
                 let name = zip_name(file.name_raw())
                     .unwrap_or_else(|| file.name().map(|n| n.to_string()).unwrap_or_default());
-                let mut data = Vec::new();
-                if file.take(MEMBER_LIMIT).read_to_end(&mut data).is_ok() {
+                if !wanted(&name) || file.size() > budget.file_limit() {
+                    continue;
+                }
+                if let Ok(Some(data)) = budget.read(file) {
                     found.push(Member { name, data });
                 }
             }
@@ -80,43 +144,83 @@ fn collect(bytes: &[u8], prefix: &str, depth: u8, out: &mut Vec<Member>) -> Resu
         Kind::Rar => {
             let archive =
                 rars::ArchiveReader::read(bytes).map_err(|e| format!("cannot open the RAR archive: {e}"))?;
+            let mut chosen = Vec::new();
+            let mut names_of = std::collections::HashMap::new();
+            let mut declared = 0;
             for (index, member) in archive.members().enumerate() {
-                if member.meta.is_directory {
+                let name = member.meta.name_lossy();
+                let size = member.meta.unpacked_size;
+                if !member.meta.has_payload()
+                    || !wanted(&name)
+                    || size > budget.file_limit()
+                    || size > budget.bytes - declared
+                    || chosen.len() >= budget.files
+                {
                     continue;
                 }
-                if let Ok(Some(data)) = archive.read_member_at(index, None) {
-                    found.push(Member { name: member.meta.name_lossy(), data });
+                declared += size;
+                chosen.push(index);
+                names_of.insert(index, name);
+            }
+            if !chosen.is_empty() {
+                let options = rars::ArchiveReadOptions::new()
+                    .with_max_member_output_bytes(budget.file_limit())
+                    .with_max_total_output_bytes(PASS_LIMIT)
+                    .with_max_rar50_dictionary_bytes(DICTIONARY_LIMIT);
+                let read = archive
+                    .read_members_iter(&chosen, options)
+                    .map_err(|e| format!("cannot read the RAR archive: {e}"))?;
+                // A member that cannot be read (damaged, locked) does not hide the others.
+                for (index, data) in read.flatten() {
+                    let Some(name) = names_of.remove(&index) else { continue };
+                    if let Ok(Some(data)) = budget.read(data.as_slice()) {
+                        found.push(Member { name, data });
+                    }
                 }
             }
         }
         Kind::SevenZip => {
-            let mut reader =
-                sevenz_rust2::ArchiveReader::new(Cursor::new(bytes), sevenz_rust2::Password::empty())
-                    .map_err(|e| format!("cannot open the 7-Zip archive: {e}"))?;
+            let mut reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(
+                Cursor::new(bytes),
+                sevenz_rust2::Password::empty(),
+                (DICTIONARY_LIMIT / 1024) as usize,
+            )
+            .map_err(|e| format!("cannot open the 7-Zip archive: {e}"))?;
+            let mut passed = 0u64;
             reader
-                .for_each_entries(|entry, read| {
-                    if !entry.is_directory() {
-                        let mut data = Vec::new();
-                        read.take(MEMBER_LIMIT).read_to_end(&mut data)?;
-                        found.push(Member { name: entry.name().to_string(), data });
+                .for_each_entries_with_decision(|entry, read| {
+                    use sevenz_rust2::EntryDecision;
+                    if budget.files == 0 || budget.bytes == 0 {
+                        return Ok(EntryDecision::Stop);
                     }
-                    Ok(true)
+                    if entry.is_directory() {
+                        return Ok(EntryDecision::Continue);
+                    }
+                    if wanted(entry.name()) && entry.size() <= budget.file_limit() {
+                        if let Some(data) = budget.read(read)? {
+                            found.push(Member { name: entry.name().to_string(), data });
+                        }
+                        return Ok(EntryDecision::Continue);
+                    }
+                    // Going on decodes what is left of this file.
+                    passed = passed.saturating_add(entry.size());
+                    Ok(if passed > PASS_LIMIT { EntryDecision::SkipBlock } else { EntryDecision::Continue })
                 })
                 .map_err(|e| format!("cannot read the 7-Zip archive: {e}"))?;
         }
         Kind::Gzip => {
-            let mut data = Vec::new();
-            flate2::read::GzDecoder::new(bytes)
-                .take(MEMBER_LIMIT)
-                .read_to_end(&mut data)
+            let data = budget
+                .read(flate2::read::GzDecoder::new(bytes))
                 .map_err(|e| format!("cannot unpack the gzip file: {e}"))?;
-            found.push(Member { name: format!("{prefix}subtitle.srt"), data });
+            if let Some(data) = data {
+                found.push(Member { name: format!("{prefix}subtitle.srt"), data });
+            }
         }
     }
     for member in found {
         let name = if prefix.is_empty() { member.name.clone() } else { format!("{prefix}/{}", member.name) };
         if depth < 2 && kind_of_name(&member.name) && self::kind(&member.data).is_some() {
-            collect(&member.data, &name, depth + 1, out)?;
+            collect(&member.data, &name, depth + 1, budget, out)?;
         } else if is_subtitle_name(&member.name) {
             out.push(Member { name, data: member.data });
         }
