@@ -533,6 +533,8 @@ for their [local copies](#local-copies).
   an error at a day. The server is `pool.ntp.org` by default; set *Time server* in
   Settings › General (a host name or address, with `:port` when it is not 123) to your router
   or NAS to keep the question on your network.
+- **TRaSH guide.** Once you have picked something from the guide, Mediarr reads the guide from
+  GitHub once a day to keep what you picked current.
 
 ## Backups
 
