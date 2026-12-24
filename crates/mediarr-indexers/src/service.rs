@@ -1599,6 +1599,16 @@ impl Indexers {
         Ok(self.resource(&row, status, tags).await)
     }
 
+    /// Whether this input would be stored: as the indexer `id`, or without one as a new indexer.
+    /// Stores nothing.
+    pub async fn check(&self, input: &IndexerInput, id: Option<i64>) -> Result<()> {
+        let existing = match id {
+            Some(id) => Some(self.row(id).await?),
+            None => None,
+        };
+        self.checked(input, existing.as_ref()).await.map(drop)
+    }
+
     /// Checks an input and turns it into the values to store.
     async fn checked(
         &self,
