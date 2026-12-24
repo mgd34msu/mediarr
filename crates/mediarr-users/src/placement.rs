@@ -32,6 +32,9 @@ const REFRESH_ALBUMS_COMMAND: &str = "RefreshAlbum";
 /// The command that reads an artist and the albums that are due, when the installation has one.
 const REFRESH_ARTIST_COMMAND: &str = "RefreshArtist";
 
+/// The statuses of the requests that follow what there is of their titles.
+const FOLLOWED: [&str; 4] = ["approved", "partiallyAvailable", "available", "deleted"];
+
 /// Whether an event says that a command which reads albums has ended.
 pub(crate) fn albums_were_read(event: &serde_json::Value) -> bool {
     let text = |key: &str| event.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -1162,20 +1165,43 @@ impl Users {
     /// Follows every approved request: what has arrived, and what was fulfilled and has been
     /// removed since.
     pub async fn refresh_availability(&self) -> Result<u64> {
-        self.refresh_statuses(&["approved", "partiallyAvailable", "available", "deleted"]).await
+        let rows = self.requests_in(&FOLLOWED).await?;
+        Ok(self.refresh_all(rows).await)
     }
 
     /// Follows the requests still waiting for something, for the many times a media server
     /// sync reports.
     pub(crate) async fn refresh_waiting(&self) -> Result<u64> {
-        self.refresh_statuses(&["approved", "partiallyAvailable"]).await
+        let rows = self.requests_in(&["approved", "partiallyAvailable"]).await?;
+        Ok(self.refresh_all(rows).await)
     }
 
-    async fn refresh_statuses(&self, statuses: &[&str]) -> Result<u64> {
-        let rows = request::Entity::find()
+    /// The status of a title was set or cleared by hand: its requests are looked at again at
+    /// once. What cannot be read now is left to the regular look at all requests.
+    pub(crate) async fn marked(&self, media_type: &str, source: &str, foreign_id: &str) {
+        let mut rows = match self.requests_in(&FOLLOWED).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(media_type, source, foreign_id, %error, "the requests of a title could not be read");
+                return;
+            }
+        };
+        rows.retain(|row| {
+            let ids: BTreeMap<String, String> = serde_json::from_value(row.ids.clone()).unwrap_or_default();
+            row.media_type == media_type && ids.get(source).is_some_and(|id| id == foreign_id)
+        });
+        self.refresh_all(rows).await;
+    }
+
+    async fn requests_in(&self, statuses: &[&str]) -> Result<Vec<request::Model>> {
+        Ok(request::Entity::find()
             .filter(request::Column::Status.is_in(statuses.iter().copied()))
             .all(self.conn())
-            .await?;
+            .await?)
+    }
+
+    /// Looks at some requests again, and says how many of them changed.
+    async fn refresh_all(&self, rows: Vec<request::Model>) -> u64 {
         let mut changed = 0;
         for row in rows {
             let before = row.status.clone();
@@ -1188,7 +1214,7 @@ impl Users {
                 changed += 1;
             }
         }
-        Ok(changed)
+        changed
     }
 
     /// Files of a library title were imported: its requests are looked at again at once.
