@@ -325,11 +325,13 @@ async fn gemini(
 fn chat_url(base: &str) -> String {
     let base = base.trim().trim_end_matches('/');
     if base.ends_with("/chat/completions") {
-        base.to_string()
-    } else if base.ends_with("/v1") {
-        format!("{base}/chat/completions")
-    } else {
+        return base.to_string();
+    }
+    // An address with a path names its own version (`/v1beta/openai`, `/api/v3`).
+    if mediarr_http::Url::parse(base).is_ok_and(|url| url.path() == "/") {
         format!("{base}/v1/chat/completions")
+    } else {
+        format!("{base}/chat/completions")
     }
 }
 
