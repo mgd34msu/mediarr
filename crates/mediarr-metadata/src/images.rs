@@ -38,7 +38,7 @@ use mediarr_http::{Request, StatusCode, Url};
 
 use crate::entity::image as image_row;
 use crate::error::{Error, Result};
-use crate::fetch::{Mode, Runtime};
+use crate::fetch::{Runtime, retry_after};
 use crate::gateway::Gateway;
 use crate::settings::MetadataSettings;
 
@@ -53,6 +53,8 @@ const IN_USE: chrono::TimeDelta = chrono::TimeDelta::days(7);
 /// The largest picture that is fetched.
 const LARGEST: usize = 32 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest a picture host that asks for quiet is left alone.
+const LONGEST_REST: Duration = Duration::from_secs(3600);
 /// The file name extensions a resized copy can have.
 const COPIES: [&str; 2] = ["jpg", "png"];
 
@@ -270,10 +272,13 @@ impl Gateway {
         let name = runtime.provider.info().name.to_string();
         let unexpected =
             |detail: String| Error::Unexpected { provider: name.clone(), detail: runtime.redact(&detail) };
-        let session = self.session(runtime, Mode::Normal);
         let patience =
             Duration::from_secs(self.shared.settings.get::<MetadataSettings>().longest_wait_seconds);
-        session.wait(patience).await?;
+        runtime
+            .pictures
+            .acquire(patience)
+            .await
+            .map_err(|retry_after| Error::RateLimited { provider: name.clone(), retry_after })?;
         let (agent, _) = self.shared.user_agent(runtime);
         let mut headers = vec![("accept", "image/*".to_string()), ("user-agent", agent)];
         // The stored file can only be confirmed while it is still there, and enough.
@@ -312,9 +317,9 @@ impl Gateway {
             return Err(Error::not_found(format!("the picture at {name}")));
         }
         if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
-            let seconds = header("retry-after").and_then(|value| value.trim().parse().ok()).unwrap_or(5);
-            let retry_after = Duration::from_secs(seconds);
-            runtime.limiter.hold(retry_after);
+            let asked = header("retry-after").and_then(|value| retry_after(&value));
+            let retry_after = asked.unwrap_or(Duration::from_secs(5)).min(LONGEST_REST);
+            runtime.pictures.hold(retry_after);
             return Err(Error::RateLimited { provider: name, retry_after });
         }
         if !status.is_success() {

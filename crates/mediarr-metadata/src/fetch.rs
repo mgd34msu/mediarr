@@ -42,7 +42,7 @@ use sha2::{Digest, Sha256};
 use crate::cache::{Class, Entry, Store};
 use crate::entity::{cache, provider as provider_row};
 use crate::error::{Error, Result};
-use crate::limiter::Limiter;
+use crate::limiter::{Limit, Limiter};
 use crate::provider::{Capability, Provider, Refusal, capabilities};
 use crate::settings::MetadataSettings;
 
@@ -59,6 +59,9 @@ const UNSAID_RETRY: Duration = Duration::from_secs(5);
 /// How long a key a provider refused is left alone before it is tried again. A provider can
 /// refuse a good key by mistake, and must not stay switched off until somebody notices.
 const REFUSED_KEY_REST: chrono::TimeDelta = chrono::TimeDelta::hours(1);
+/// The pace of pictures. Their hosts are not the addresses the providers publish their limits
+/// for, and a page of a library asks for many at once.
+const PICTURE_LIMIT: Limit = Limit::new(20, Duration::from_secs(1), "chosen here");
 /// The event resource that tells of a change in a provider's state.
 pub const PROVIDER_EVENT: &str = "metadataProvider";
 
@@ -255,6 +258,8 @@ pub struct ProviderStatus {
 pub struct Runtime {
     pub(crate) provider: Arc<dyn Provider>,
     pub(crate) limiter: Limiter,
+    /// The limit of the hosts that serve pictures.
+    pub(crate) pictures: Limiter,
     state: Mutex<State>,
     credentials: RwLock<BTreeMap<String, String>>,
     /// Tokens the provider was given in exchange for the credentials.
@@ -294,6 +299,7 @@ impl Runtime {
         Self {
             provider,
             limiter,
+            pictures: Limiter::new(PICTURE_LIMIT),
             state: Mutex::new(state),
             credentials: RwLock::new(credentials),
             concealed: RwLock::new(Vec::new()),
@@ -1152,7 +1158,7 @@ impl Session {
 }
 
 /// The time a `Retry-After` header asks for: a number of seconds, or a date.
-fn retry_after(value: &str) -> Option<Duration> {
+pub(crate) fn retry_after(value: &str) -> Option<Duration> {
     let value = value.trim();
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
