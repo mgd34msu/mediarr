@@ -1017,19 +1017,35 @@ impl Users {
                 self.not_requested_yet(&row.media_type, &summary, &version, wanted, Some(id), false).await?,
             );
         }
+        let mut profile_id = change.profile_id.unwrap_or(row.profile_id);
+        let mut root_folder_id = change.root_folder_id.unwrap_or(row.root_folder_id);
+        let stored_tags: Vec<i64> = json_list(&row.tags);
+        let mut tags = change.tags.clone().unwrap_or_else(|| stored_tags.clone());
+        // Switching between standard and 4K: what is still what the old form was given takes
+        // what the new one is given. A choice of someone's own stays.
+        if four_k != row.is_4k {
+            let owner = self.user_row(row.requested_by).await?;
+            let old = self
+                .placement(&row.media_type, row.is_4k, &owner, &summary, &row.version_name)
+                .await?;
+            let new = self.placement(&row.media_type, four_k, &requester, &summary, &version).await?;
+            if profile_id == row.profile_id && row.profile_id == old.profile_id {
+                profile_id = new.profile_id;
+            }
+            if root_folder_id == row.root_folder_id && row.root_folder_id == old.root_folder_id {
+                root_folder_id = new.root_folder_id;
+            }
+            if same_choice(&tags, &stored_tags) && same_choice(&stored_tags, &old.tags) {
+                tags = new.tags;
+            }
+        }
         let mut active: request::ActiveModel = row.clone().into();
         active.is_4k = Set(four_k);
         active.version_name = Set(version);
         active.requested_by = Set(requester.id);
-        if let Some(profile) = change.profile_id {
-            active.profile_id = Set(profile);
-        }
-        if let Some(root) = change.root_folder_id {
-            active.root_folder_id = Set(root);
-        }
-        if let Some(tags) = &change.tags {
-            active.tags = Set(serde_json::to_value(tags).unwrap_or_default());
-        }
+        active.profile_id = Set(profile_id);
+        active.root_folder_id = Set(root_folder_id);
+        active.tags = Set(serde_json::to_value(&tags).unwrap_or_default());
         active.modified_by = Set(Some(who.id()));
         active.updated_at = Set(mediarr_db::now());
         if let Some(target) = &target {
