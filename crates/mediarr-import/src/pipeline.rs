@@ -10,7 +10,7 @@ use std::time::Duration;
 use mediarr_core::announce::{Body, DeleteReason, FileInfo, TitleInfo};
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, join_path, relative_to};
 use mediarr_core::folders::{Folders, Relation};
-use mediarr_core::history::{HistoryEventType, NewHistory};
+use mediarr_core::history::{HistoryEventType, HistoryRecord, NewHistory};
 use mediarr_core::media::library::{Item, TitleDetail, Version};
 use mediarr_core::media_info::{MediaAnalyzer, MediaInfo};
 use mediarr_core::media_settings::MediaManagementSettings;
@@ -1583,7 +1583,8 @@ impl Pipeline {
     /// imported after a manual import).
     async fn was_taken_in(&self, job: &ImportJob, left: &[PathBuf]) -> bool {
         // Unread history leaves the download waiting, which the next check looks at again.
-        let Ok(history) = self.core.history().of_download(&job.download_id).await else { return false };
+        let Ok(mut history) = self.core.history().of_download(&job.download_id).await else { return false };
+        keep_of_version(&mut history, job);
         let grabbed =
             history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
         let since = history
@@ -1606,13 +1607,14 @@ impl Pipeline {
     /// (upstream's `TrackedDownloadAlreadyImported`). What else the download holds, such as an
     /// opening without credits, is no reason to keep it waiting.
     async fn all_grabbed_are_in(&self, kind: ReleaseKind, job: &ImportJob) -> bool {
-        let history = match self.core.history().of_download(&job.download_id).await {
+        let mut history = match self.core.history().of_download(&job.download_id).await {
             Ok(history) => history,
             Err(error) => {
                 tracing::warn!(download = %job.release.title, %error, "the history of a download could not be read");
                 return false;
             }
         };
+        keep_of_version(&mut history, job);
         // What was imported before it was grabbed again is of an earlier download.
         let grabbed =
             history.iter().filter(|h| h.event_type == HistoryEventType::Grabbed).map(|h| h.date).max();
@@ -1997,6 +1999,13 @@ impl Pipeline {
             }
         }
         files.retain(|path| !twice.contains(path));
+    }
+}
+
+/// Drops the records of a download's other versions, when it was grabbed for several.
+fn keep_of_version(history: &mut Vec<HistoryRecord>, job: &ImportJob) {
+    if specs::grabbed_for_several_versions(history, &job.download_id) {
+        history.retain(|record| record.version_id == job.version_id);
     }
 }
 

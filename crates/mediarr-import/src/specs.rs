@@ -216,15 +216,27 @@ async fn upgrade(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejection> 
     None
 }
 
+/// Whether a download was grabbed for more than one version of a title. Each of them is then
+/// imported from it, and what came into one says nothing of the others.
+pub(crate) fn grabbed_for_several_versions(history: &[HistoryRecord], download_id: &str) -> bool {
+    let mut versions = history
+        .iter()
+        .filter(|h| h.event_type == HistoryEventType::Grabbed)
+        .filter(|h| h.download_id.as_deref() == Some(download_id))
+        .filter_map(|h| h.version_id);
+    versions.next().is_some_and(|first| versions.any(|other| other != first))
+}
+
 async fn already_imported(local: &LocalFile, ctx: &SpecContext<'_>) -> Option<Rejection> {
     let download_id = local.grab.as_ref()?.download_id.as_deref()?;
-    if ctx.existing.is_empty() {
-        return None;
-    }
+    let version_id = ctx.existing.first()?.version_id;
+    let several = grabbed_for_several_versions(ctx.history, download_id);
     let of_download = |kind: HistoryEventType| {
-        ctx.history
-            .iter()
-            .filter(move |h| h.event_type == kind && h.download_id.as_deref() == Some(download_id))
+        ctx.history.iter().filter(move |h| {
+            h.event_type == kind
+                && h.download_id.as_deref() == Some(download_id)
+                && (!several || h.version_id == Some(version_id))
+        })
     };
     // A pack has a record for each of its files: the one that counts is of the same episode.
     let imported = of_download(HistoryEventType::DownloadFolderImported)
