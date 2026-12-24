@@ -94,8 +94,7 @@ function CollectionEditor({ collection, type, onClose }: { collection: MovieColl
   );
 }
 
-function CollectionRow({ collection, type }: { collection: MovieCollection; type: MediaTypeDescriptor }) {
-  const [editing, setEditing] = useState(false);
+function CollectionRow({ collection, type, onEdit }: { collection: MovieCollection; type: MediaTypeDescriptor; onEdit: (collection: MovieCollection) => void }) {
   const refresh = useAction(() => apiPost<MovieCollection>(`/collection/${collection.id}/refresh`), {
     refresh: REFRESH,
     done: () => t("{title} was refreshed", { title: collection.title }),
@@ -131,7 +130,7 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
             <Button icon="refresh" busy={refresh.isPending} onClick={() => refresh.mutate(undefined)}>
               {t("Refresh")}
             </Button>
-            <Button icon="edit" onClick={() => setEditing(true)}>
+            <Button icon="edit" onClick={() => onEdit(collection)}>
               {t("Edit")}
             </Button>
           </div>
@@ -161,13 +160,12 @@ function CollectionRow({ collection, type }: { collection: MovieCollection; type
           })}
         </ul>
       </div>
-      {editing ? <CollectionEditor collection={collection} type={type} onClose={() => setEditing(false)} /> : null}
     </section>
   );
 }
 
 /** Any number of collections: only those near what is in sight are on the page, with their pictures. */
-function CollectionList({ list, type, resetKey }: { list: MovieCollection[]; type: MediaTypeDescriptor; resetKey: string }) {
+function CollectionList({ list, type, resetKey, onEdit }: { list: MovieCollection[]; type: MediaTypeDescriptor; resetKey: string; onEdit: (collection: MovieCollection) => void }) {
   const { attach, items, before, after, measure } = useWindowVirtual({ count: list.length, estimate: 408, overscan: 3, resetKey });
   return (
     <ul ref={attach} aria-label={t("Collections")} style={{ paddingTop: before, paddingBottom: after }}>
@@ -175,7 +173,7 @@ function CollectionList({ list, type, resetKey }: { list: MovieCollection[]; typ
         const collection = list[index];
         return collection ? (
           <li key={collection.id} data-index={index} ref={measure} aria-setsize={list.length} aria-posinset={index + 1} className="pb-6">
-            <CollectionRow collection={collection} type={type} />
+            <CollectionRow collection={collection} type={type} onEdit={onEdit} />
           </li>
         ) : null;
       })}
@@ -199,6 +197,9 @@ export function CollectionsPage() {
     failed: t("The collections were not refreshed."),
   });
   const [search, setSearch] = useState("");
+  // Kept here and not in its row: the page behind the editor can still be scrolled, and a row
+  // out of sight is taken off the page with all that is in it.
+  const [editing, setEditing] = useState<MovieCollection | null>(null);
   const offered = type !== undefined && hasPage(type, "/$area/collections");
   usePageTitle(known && !offered ? t("Not found") : t("Collections"), type?.plural);
   if (known && !offered) return <NotFound />;
@@ -233,12 +234,13 @@ export function CollectionsPage() {
                   {t("Check the spelling, or search for less.")}
                 </EmptyState>
               ) : (
-                <CollectionList list={list} type={type} resetKey={search} />
+                <CollectionList list={list} type={type} resetKey={search} onEdit={setEditing} />
               )}
             </>
           );
         }}
       </QueryView>
+      {editing ? <CollectionEditor collection={editing} type={type} onClose={() => setEditing(null)} /> : null}
     </>
   );
 }
