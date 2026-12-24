@@ -5,7 +5,6 @@ import { authStatusQuery, hasAny, useMe } from "@/lib/auth";
 import { healthQuery, mediaTypesQuery, queueStatusQuery, settingsQuery, statusQuery } from "@/lib/queries";
 import { setInstanceName, setUiSettings, type UiSettings, useInstanceName, useUiSettings } from "@/lib/uiSettings";
 import { applyDefaultTheme } from "@/lib/theme";
-import { localSrc } from "@/lib/requests";
 import type { ConnectionState } from "@/lib/realtime";
 import type { HealthIssue, MediaTypeDescriptor } from "@/lib/shapes";
 import { keepKeyboard } from "@/lib/keepKeyboard";
@@ -16,6 +15,7 @@ import { cn } from "@/ui/cn";
 import { Dialog } from "@/ui/Dialog";
 import { Icon } from "@/ui/Icon";
 import { useArrowKeys } from "@/ui/keys";
+import { UserPicture } from "./components/UserPicture";
 import { CommandActivity, Shortcuts } from "./ShellExtras";
 import { locale, t, tn } from "@/lib/i18n";
 
@@ -166,10 +166,11 @@ function useNav(): { requesting: NavLink[]; managing: NavLink[]; admin: boolean 
 /** The signed-in user, leading to their account. */
 function Me({ compact = false, onClick }: { compact?: boolean; onClick?: () => void }) {
   const me = useMe();
-  const avatar = localSrc(me.user.avatar);
   return (
     <Link to="/profile" className={compact ? sideItem : sheetItem} {...(onClick ? { onClick } : {})}>
-      {avatar ? <img src={avatar} alt="" className="size-6 shrink-0 rounded-full object-cover" /> : <Icon name="user" />}
+      <UserPicture src={me.user.avatar} className="size-6">
+        <Icon name="user" />
+      </UserPicture>
       <span className="max-w-full truncate">{me.user.displayName}</span>
     </Link>
   );
