@@ -418,11 +418,13 @@ pub const EMAIL: Kind = Kind {
                 "Users must give an email address in their profile, so request notices can reach them",
                 false,
             ),
-            Field::password(
+            // A key has many lines, which a password box would take out.
+            Field::text_area(
                 "pgpPrivateKey",
                 "PGP Private Key",
                 "Sign request email with this armored PGP private key (uses the gpg program on this machine)",
             )
+            .secret()
             .advanced(),
             Field::password("pgpPassword", "PGP Password", "The passphrase of the PGP private key")
                 .advanced(),
