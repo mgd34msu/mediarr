@@ -2,6 +2,7 @@
 //! housekeeping of their standing, and the announcing of changes in the application's health.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use mediarr_core::announce::{Body, HealthInfo};
@@ -155,12 +156,25 @@ impl HousekeepingJob for FixFutureNotificationStatusTimes {
     }
 }
 
-/// What one check was last found to report.
+/// An issue that was announced, followed until it is known to be gone.
 #[derive(Debug)]
-struct Standing {
-    /// The highest level it reached since it last had no issue.
+struct Trouble {
+    /// As its check last reported it.
+    issue: HealthIssue,
+    /// The highest level it reached.
     level: Level,
-    issues: Vec<HealthIssue>,
+    /// The look since which its check reports it without a break.
+    since: u64,
+    /// The last look at which its check reported it.
+    last: u64,
+}
+
+/// The issues of each check that were announced and not yet reported as resolved.
+#[derive(Debug, Default)]
+struct Standings {
+    /// How often the issues were looked at.
+    looks: u64,
+    checks: BTreeMap<String, Vec<Trouble>>,
 }
 
 fn info(issue: &HealthIssue, level: Level) -> HealthInfo {
@@ -176,46 +190,122 @@ fn info(issue: &HealthIssue, level: Level) -> HealthInfo {
     }
 }
 
-/// What there is to announce now that `issues` are all there are, and `standings` as they
-/// are from now on. A check is followed by its name and not by the words of its issues, which
-/// hold counts, sizes and names that change while the trouble stays the same. It is told of
-/// when it goes wrong, when it gets worse (a higher level, or a further issue), and as
-/// restored when it has no issue left.
-fn changes(standings: &mut BTreeMap<String, Standing>, issues: Vec<HealthIssue>) -> Vec<Body> {
-    let mut checks: BTreeMap<String, Vec<HealthIssue>> = BTreeMap::new();
-    for issue in issues {
-        checks.entry(issue.source.clone()).or_default().push(issue);
-    }
-    let mut out = Vec::new();
-    standings.retain(|check, before| {
-        let lasting = checks.contains_key(check);
-        if !lasting {
-            // At the highest level, so that whoever was told of it is told of its end.
-            for issue in &before.issues {
-                out.push(Body::HealthRestored { issue: info(issue, before.level) });
+fn is_number(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_digit()) && word.parse::<f64>().is_ok()
+}
+
+/// A word without the brackets and stops around it.
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// What numbers in the messages of checks are followed by.
+const UNITS: &[&str] = &[
+    "second", "seconds", "minute", "minutes", "hour", "hours", "day", "days", "KiB", "MiB", "GiB", "TiB",
+    "KB", "MB", "GB", "TB",
+];
+
+/// The words an issue is known again by. Messages hold counts, sizes, lists and the texts of
+/// errors, which change while the trouble stays the same: only the first sentence counts, up to
+/// a colon, without a count at its beginning, numbers with their unit, and IP addresses. Any
+/// other number may be part of a name.
+fn gist(message: &str) -> Vec<&str> {
+    let mut gist = Vec::new();
+    let mut words = message.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let mut end = word;
+        if is_number(bare(word)) {
+            match words.next_if(|next| UNITS.contains(&bare(next))) {
+                Some(unit) => end = unit,
+                None if gist.is_empty() => {}
+                None => gist.push(word),
             }
+        } else if bare(word).parse::<IpAddr>().is_err() {
+            gist.push(word);
         }
-        lasting
-    });
-    for (check, now) in checks {
-        let Some(level) = now.iter().map(|i| i.level).max() else { continue };
-        let before = standings.get(&check);
-        let worse = |issue: &HealthIssue| match before {
-            None => true,
-            Some(before) => {
-                let rose = level > before.level && issue.level == level;
-                let further = now.len() > before.issues.len()
-                    && !before.issues.iter().any(|b| b.message == issue.message);
-                rose || further
-            }
-        };
-        for issue in now.iter().filter(|i| worse(i)) {
-            out.push(Body::HealthIssue { issue: info(issue, issue.level) });
+        if end.ends_with([':', '.', ';']) {
+            break;
         }
-        let level = before.map_or(level, |b| b.level.max(level));
-        standings.insert(check, Standing { level, issues: now });
     }
-    out
+    gist
+}
+
+/// Whether two issues of one check say the same of two things, such as two root folders: one
+/// sentence with another name in it. When that is not certain the answer is no, because the
+/// one may be the other in new words, as when all indexers fail and no longer some.
+fn of_another_thing(one: &HealthIssue, other: &HealthIssue) -> bool {
+    let (a, b) = (gist(&one.message), gist(&other.message));
+    let ahead = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&a[ahead..], &b[ahead..]);
+    let behind = a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count();
+    let is_name = |words: &[&str]| {
+        !words.is_empty()
+            && words.len() * 2 <= ahead + behind
+            && !words.iter().any(|word| word.ends_with(','))
+            && !words.iter().all(|word| is_number(word.trim_end_matches(['.', ':', ';'])))
+    };
+    one.level == other.level && is_name(&a[..a.len() - behind]) && is_name(&b[..b.len() - behind])
+}
+
+impl Standings {
+    /// What there is to announce now that `issues` are all there are. An issue is told of when
+    /// it appears and when its level rises, not when only its words change, and as resolved
+    /// when it is gone. A check that has something else to report from the look at which an
+    /// issue is missing may mean the same trouble by it, or could not look at all; then the
+    /// issue is resolved once that is gone too.
+    fn changes(&mut self, issues: Vec<HealthIssue>) -> Vec<Body> {
+        self.looks += 1;
+        let look = self.looks;
+        for issue in &issues {
+            self.checks.entry(issue.source.clone()).or_default();
+        }
+        let mut reported: BTreeMap<String, Vec<HealthIssue>> = BTreeMap::new();
+        for issue in issues {
+            reported.entry(issue.source.clone()).or_default().push(issue);
+        }
+        let mut worse = Vec::new();
+        let mut resolved = Vec::new();
+        for (check, troubles) in &mut self.checks {
+            let mut issues = reported.remove(check).unwrap_or_default();
+            // The very same words first, because two things may share a gist.
+            let same: [fn(&HealthIssue, &HealthIssue) -> bool; 2] =
+                [|a, b| a.message == b.message, |a, b| gist(&a.message) == gist(&b.message)];
+            for same in same {
+                issues.retain(|issue| {
+                    let known = troubles.iter_mut().find(|t| t.last < look && same(&t.issue, issue));
+                    let Some(known) = known else { return true };
+                    if issue.level > known.level {
+                        known.level = issue.level;
+                        worse.push(Body::HealthIssue { issue: info(issue, issue.level) });
+                    }
+                    if known.last + 1 < look {
+                        known.since = look;
+                    }
+                    known.last = look;
+                    known.issue = issue.clone();
+                    false
+                });
+            }
+            for issue in issues {
+                worse.push(Body::HealthIssue { issue: info(&issue, issue.level) });
+                troubles.push(Trouble { level: issue.level, issue, since: look, last: look });
+            }
+            let (mut there, gone): (Vec<_>, Vec<_>) =
+                std::mem::take(troubles).into_iter().partition(|t| t.last == look);
+            let (unclear, over): (Vec<_>, Vec<_>) = gone.into_iter().partition(|gone| {
+                there.iter().any(|t| t.since > gone.last && !of_another_thing(&t.issue, &gone.issue))
+            });
+            for gone in over {
+                // At the highest level, so that whoever was told of it is told of its end.
+                resolved.push(Body::HealthRestored { issue: info(&gone.issue, gone.level) });
+            }
+            there.extend(unclear);
+            *troubles = there;
+        }
+        self.checks.retain(|_, troubles| !troubles.is_empty());
+        resolved.extend(worse);
+        resolved
+    }
 }
 
 /// How long after the start nothing is announced, while services and mounts come up.
@@ -231,7 +321,7 @@ pub fn announce_health(health: Health, events: EventBus, started: chrono::DateTi
         let settled = tokio::time::sleep(SETTLING.saturating_sub(since));
         tokio::pin!(settled);
         let mut settling = true;
-        let mut standings = BTreeMap::new();
+        let mut standings = Standings::default();
         loop {
             tokio::select! {
                 () = &mut settled, if settling => {
@@ -249,7 +339,7 @@ pub fn announce_health(health: Health, events: EventBus, started: chrono::DateTi
                 },
             }
             if !settling {
-                for body in changes(&mut standings, health.issues()) {
+                for body in standings.changes(health.issues()) {
                     events.announce(body);
                 }
             }
