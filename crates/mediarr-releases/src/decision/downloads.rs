@@ -66,12 +66,16 @@ pub fn grab_release(candidate: &Candidate, source: DecisionSource) -> GrabReleas
         download_client_id: None,
         size: release.size,
         published_at: release.publish_date,
-        seed: SeedConfig { ratio: release.minimum_ratio, seed_time: release.minimum_seed_time },
+        // How long to seed is what is set on the indexer, which the grab fills in; with nothing
+        // set there the client's own limits apply. What the feed states is the least the tracker
+        // asks for, in seconds, and is not sent.
+        seed: SeedConfig::default(),
         download_headers: Default::default(),
         quality: Some(candidate.parsed.quality.quality.name.to_string()),
         languages: candidate.languages.iter().map(|l| l.name().to_string()).collect(),
         indexer_flags: release.indexer_flags.iter().map(|f| f.name().to_string()).collect(),
-        season_pack: false,
+        season_pack: candidate.parsed.episode.as_ref().is_some_and(|e| e.full_season)
+            || candidate.parsed.album.as_ref().is_some_and(|a| a.discography),
         source: release_source(source),
     }
 }

@@ -458,8 +458,11 @@ impl mediarr_downloads::service::PendingQueue for PendingQueue {
                 "the waiting release was stored by an older Mediarr and cannot be grabbed; it was dropped",
             ));
         };
+        let mut release = grab.release;
+        // Seeding goals are the indexer's as they are now, not ones stored with the release.
+        release.seed = Default::default();
         self.downloads()?
-            .grab(GrabRequest { release: grab.release, target: grab.target, download_client_id: None })
+            .grab(GrabRequest { release, target: grab.target, download_client_id: None })
             .await?;
         let ids = self.with_reserve(&pending).await?;
         self.store.delete(ids).await?;
