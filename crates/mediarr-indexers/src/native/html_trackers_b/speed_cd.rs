@@ -272,7 +272,7 @@ impl Indexer for SpeedCd {
         let mut jar = CookieJar::default();
         let first = HttpRequest::post(format!("{base}/checkpoint/API"))
             .form(&[("username".to_string(), self.credentials.username.clone())], encoding_rs::UTF_8);
-        let first = common::auth_request(first, self.rate_limit(), session, &jar);
+        let first = common::auth_request(first, self.rate_limit(), session);
         let answer = common::send_auth(session, &first, &mut jar).await?;
         let text = answer.text(encoding_rs::UTF_8);
         let token = TOKEN
@@ -282,7 +282,7 @@ impl Indexer for SpeedCd {
             .ok_or_else(|| IndexerError::Auth("Error parsing the login form".into()))?;
         let pairs = vec![("pwd".to_string(), self.credentials.password.clone()), ("a".to_string(), token)];
         let post = HttpRequest::post(format!("{base}/checkpoint/")).form(&pairs, encoding_rs::UTF_8);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
+        let post = common::auth_request(post, self.rate_limit(), session);
         let response = common::send_auth(session, &post, &mut jar).await?;
         let text = response.text(encoding_rs::UTF_8);
         if !logged_in(&text) {

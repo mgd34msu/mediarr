@@ -339,7 +339,12 @@ pub(super) fn check_status(response: &HttpResponse) -> Result<(), IndexerError> 
 
 /// Cookies as `name=value` pairs, the later of the same name replacing the earlier.
 #[derive(Debug, Clone, Default)]
-pub(super) struct CookieJar(Vec<(String, String)>);
+pub(super) struct CookieJar {
+    cookies: Vec<(String, String)>,
+    /// Whether an answer came after a redirect. Only the cookies of the last page are seen then,
+    /// not the ones the redirect itself set.
+    partial: bool,
+}
 
 impl CookieJar {
     /// The cookies of a `Cookie` header.
@@ -362,42 +367,39 @@ impl CookieJar {
 
     pub fn merge(&mut self, cookies: Vec<(String, String)>) {
         for (k, v) in cookies {
-            self.0.retain(|(n, _)| *n != k);
-            self.0.push((k, v));
+            self.cookies.retain(|(n, _)| *n != k);
+            self.cookies.push((k, v));
         }
     }
 
     /// The cookies a response sets, added to the jar.
     pub fn take_from(&mut self, response: &HttpResponse) {
+        self.partial |= response.redirected();
         self.merge(response.set_cookies());
     }
 
     /// The jar as a `Cookie` header; none when it is empty, so the client sends what it keeps.
     pub fn header(&self) -> Option<String> {
-        if self.0.is_empty() {
+        if self.cookies.is_empty() {
             return None;
         }
-        Some(self.0.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
+        Some(self.cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
     }
 
-    /// The session a login leaves: these cookies, or the client's own when there are none.
+    /// The session a login leaves: these cookies, or the ones the client keeps when there are
+    /// none or not all of them are here. A partial set would be sent in place of the client's.
     pub fn session(&self) -> SessionUpdate {
-        SessionUpdate { cookies: Some(self.header()) }
+        SessionUpdate { cookies: Some(if self.partial { None } else { self.header() }) }
     }
 }
 
 /// A request of a login, as `ExecuteAuth` sends it: within the indexer's rate limit and the
-/// session's time limit, following redirects.
-pub(super) fn auth_request(
-    mut req: HttpRequest,
-    rate_limit: Duration,
-    session: &Session,
-    cookies: &CookieJar,
-) -> HttpRequest {
+/// session's time limit, following redirects. It names no cookies: the client sends the ones it
+/// keeps, and so takes a cookie set by a redirect along to the page the redirect leads to.
+pub(super) fn auth_request(mut req: HttpRequest, rate_limit: Duration, session: &Session) -> HttpRequest {
     req.rate_limit = req.rate_limit.max(rate_limit);
     req.timeout = Some(session.timeout);
     req.follow_redirects = true;
-    req.cookies = cookies.header();
     req
 }
 

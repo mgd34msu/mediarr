@@ -239,7 +239,7 @@ impl Indexer for TorrentBytes {
             ("login".to_string(), "Log in!".to_string()),
         ];
         let post = HttpRequest::post(login_url.as_str()).form(&pairs, ENCODING).header("Referer", &login_url);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
+        let post = common::auth_request(post, self.rate_limit(), session);
         let response = common::send_auth(session, &post, &mut jar).await?;
         let text = response.text(ENCODING);
         if !logged_in(&text) {

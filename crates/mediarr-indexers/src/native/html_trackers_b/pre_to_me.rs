@@ -310,7 +310,6 @@ impl Indexer for PreToMe {
             HttpRequest::get(format!("{}login.php", self.base_url)),
             self.rate_limit(),
             session,
-            &jar,
         );
         common::send_auth(session, &landing, &mut jar).await?;
         let pairs = vec![
@@ -321,7 +320,7 @@ impl Indexer for PreToMe {
             ("login".to_string(), "Login".to_string()),
         ];
         let post = HttpRequest::post(format!("{}takelogin.php", self.base_url)).form(&pairs, ENCODING);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
+        let post = common::auth_request(post, self.rate_limit(), session);
         let response = common::send_auth(session, &post, &mut jar).await?;
         let text = response.text(ENCODING);
         if response.body.is_empty() {

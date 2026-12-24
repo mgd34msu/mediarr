@@ -265,8 +265,7 @@ impl Indexer for BakaBt {
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
         let mut jar = CookieJar::default();
         let login_url = format!("{}login.php", self.base_url);
-        let landing =
-            common::auth_request(HttpRequest::get(login_url.as_str()), self.rate_limit(), session, &jar);
+        let landing = common::auth_request(HttpRequest::get(login_url.as_str()), self.rate_limit(), session);
         let landing = common::send_auth(session, &landing, &mut jar).await?;
         let mut pairs: Vec<(String, String)> = Vec::new();
         let landing_page = Page::parse(&landing.text(encoding_rs::UTF_8));
@@ -277,7 +276,7 @@ impl Indexer for BakaBt {
         pairs.push(("password".into(), self.credentials.password.clone()));
         pairs.push(("returnto".into(), "/index.php".into()));
         let post = HttpRequest::post(login_url.as_str()).form(&pairs, encoding_rs::UTF_8);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
+        let post = common::auth_request(post, self.rate_limit(), session);
         let response = common::send_auth(session, &post, &mut jar).await?;
         let text = response.text(encoding_rs::UTF_8);
         if !logged_in(&text) {
@@ -288,13 +287,17 @@ impl Indexer for BakaBt {
 
     /// The details page holds the link to the torrent file; that link is what is downloaded.
     async fn download_request(&self, session: &Session, link: &Url) -> Result<HttpRequest, IndexerError> {
-        let cookies = self.cookies().or_else(|| session.cookies.clone());
         let mut details = HttpRequest::get(link.as_str());
-        details.cookies = cookies.clone();
+        details.cookies = session.cookies.clone();
         details.timeout = Some(session.timeout);
         details.rate_limit = self.rate_limit();
         details.follow_redirects = true;
-        let response = session.http.send(&details).await?;
+        let mut response = session.http.send(&details).await?;
+        // The page shows the link to members only.
+        if self.login_needed(&response) {
+            details.cookies = self.login(session).await?.cookies.flatten();
+            response = session.http.send(&details).await?;
+        }
         common::check_status(&response)?;
         let page = Page::parse(&response.text(encoding_rs::UTF_8));
         let href = page
@@ -302,7 +305,7 @@ impl Indexer for BakaBt {
             .filter(|h| !h.trim().is_empty())
             .ok_or_else(|| IndexerError::Download("Unable to find download link.".into()))?;
         let mut req = HttpRequest::get(format!("{}{}", self.base_url, href));
-        req.cookies = cookies;
+        req.cookies = details.cookies;
         Ok(req)
     }
 }

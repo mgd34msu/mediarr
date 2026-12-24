@@ -268,7 +268,7 @@ impl Indexer for ImmortalSeed {
         ];
         let post =
             HttpRequest::post(format!("{}takelogin.php", self.base_url)).form(&pairs, encoding_rs::UTF_8);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
+        let post = common::auth_request(post, self.rate_limit(), session);
         let response = common::send_auth(session, &post, &mut jar).await?;
         if !response.text(encoding_rs::UTF_8).contains("logout.php") {
             return Err(IndexerError::Auth("ImmortalSeed Auth Failed".into()));

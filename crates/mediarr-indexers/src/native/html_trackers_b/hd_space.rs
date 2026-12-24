@@ -262,8 +262,7 @@ impl Indexer for HdSpace {
     async fn login(&self, session: &Session) -> Result<SessionUpdate, IndexerError> {
         let mut jar = CookieJar::default();
         let login_url = format!("{}index.php?page=login", self.base_url);
-        let landing =
-            common::auth_request(HttpRequest::get(login_url.as_str()), self.rate_limit(), session, &jar);
+        let landing = common::auth_request(HttpRequest::get(login_url.as_str()), self.rate_limit(), session);
         common::send_auth(session, &landing, &mut jar).await?;
         let pairs = vec![
             ("uid".to_string(), self.credentials.username.clone()),
@@ -272,7 +271,7 @@ impl Indexer for HdSpace {
         let post = HttpRequest::post(login_url.as_str())
             .form(&pairs, encoding_rs::UTF_8)
             .header("Referer", &login_url);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
+        let post = common::auth_request(post, self.rate_limit(), session);
         let response = common::send_auth(session, &post, &mut jar).await?;
         let text = response.text(encoding_rs::UTF_8);
         if !logged_in(&text) {

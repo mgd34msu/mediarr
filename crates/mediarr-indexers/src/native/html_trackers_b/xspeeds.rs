@@ -282,7 +282,7 @@ impl Indexer for XSpeeds {
         let mut jar = CookieJar::default();
         let landing_url = format!("{}login.php", self.base_url);
         let landing =
-            common::auth_request(HttpRequest::get(landing_url.as_str()), self.rate_limit(), session, &jar);
+            common::auth_request(HttpRequest::get(landing_url.as_str()), self.rate_limit(), session);
         common::send_auth(session, &landing, &mut jar).await?;
         let pairs = vec![
             ("username".to_string(), self.credentials.username.clone()),
@@ -291,7 +291,7 @@ impl Indexer for XSpeeds {
         let post = HttpRequest::post(format!("{}takelogin.php", self.base_url))
             .form(&pairs, encoding_rs::UTF_8)
             .header("Referer", &landing_url);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
+        let post = common::auth_request(post, self.rate_limit(), session);
         let response = common::send_auth(session, &post, &mut jar).await?;
         let text = response.text(encoding_rs::UTF_8);
         if !logged_in(&text) {

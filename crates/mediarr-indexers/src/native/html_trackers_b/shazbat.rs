@@ -245,7 +245,12 @@ impl Shazbat {
     }
 
     /// Fetches the torrents tab of a show.
-    async fn show_page(&self, session: &Session, jar: &CookieJar, id: &str) -> Result<String, IndexerError> {
+    async fn show_page(
+        &self,
+        session: &Session,
+        cookies: Option<&str>,
+        id: &str,
+    ) -> Result<String, IndexerError> {
         let id = escape_data_string(id);
         let show_url = format!("{}show?id={id}", self.base_url);
         let mut req = common::html_get(format!(
@@ -254,7 +259,7 @@ impl Shazbat {
         ))
         .header("X-Requested-With", "XMLHttpRequest")
         .header("Referer", &show_url);
-        req.cookies = jar.header();
+        req.cookies = cookies.map(str::to_string);
         req.rate_limit = RATE_LIMIT;
         req.timeout = Some(session.timeout);
         tracing::debug!(url = %req.url, "downloading a Shazbat show page");
@@ -349,10 +354,15 @@ impl Indexer for Shazbat {
     ) -> Result<Vec<Release>, IndexerError> {
         let pending = self.pending.lock().ok().and_then(|mut slot| slot.remove(&request.http.url));
         let Some(pending) = pending else { return Ok(releases) };
-        let mut jar = CookieJar::from_header(session.cookies.as_deref());
-        jar.merge(pending.cookies);
+        // Without cookies of the session the client sends the ones it keeps, the ones this answer
+        // set among them.
+        let cookies = session.cookies.as_deref().and_then(|stored| {
+            let mut jar = CookieJar::from_header(Some(stored));
+            jar.merge(pending.cookies);
+            jar.header()
+        });
         for id in &pending.ids {
-            let show = self.show_page(session, &jar, id).await?;
+            let show = self.show_page(session, cookies.as_deref(), id).await?;
             releases.extend(self.results(&show, pending.global_freeleech, session.now)?);
         }
         Ok(releases)
@@ -377,7 +387,7 @@ impl Indexer for Shazbat {
         let post = HttpRequest::post(login_url.as_str())
             .form(&pairs, encoding_rs::UTF_8)
             .header("Referer", &login_url);
-        let post = common::auth_request(post, self.rate_limit(), session, &jar);
+        let post = common::auth_request(post, self.rate_limit(), session);
         let response = common::send_auth(session, &post, &mut jar).await?;
         if self.login_needed(&response) {
             return Err(common::auth_failed(common::page_message(
