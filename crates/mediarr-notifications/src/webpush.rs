@@ -7,6 +7,7 @@
 //! settings. A subscription the push service no longer knows is forgotten.
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -230,6 +231,70 @@ pub async fn subscriptions(db: &mediarr_db::Db, user_id: i64) -> Result<Vec<Push
         .collect())
 }
 
+/// The most browsers kept for a user; the ones kept longest make way.
+const BROWSERS: usize = 20;
+
+/// Whether an address is one of the public internet.
+fn public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || a == 0
+                || a >= 240
+                // Shared by providers and overlay networks, protocol use and benchmarking.
+                || (a == 100 && (b & 0xc0) == 64)
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 198 && (b & 0xfe) == 18))
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            // An IPv4 address in IPv6 form, also through the translator of an IPv6 network.
+            if v6.to_ipv4_mapped().is_some() || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                let [.., a, b, c, d] = v6.octets();
+                return public(IpAddr::V4(Ipv4Addr::new(a, b, c, d)));
+            }
+            // Global unicast, without the tunnels that carry another address and documentation.
+            (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002 && !(s[0] == 0x2001 && (s[1] == 0 || s[1] == 0x0db8))
+        }
+    }
+}
+
+fn not_public() -> Error {
+    Error::Refused("the push address is on this machine or a private network, so it is not called".into())
+}
+
+/// A push address is whatever a signed-in user sends, and the push service of a browser is out
+/// on the internet: one that names this machine or the home network is refused, so that nobody
+/// makes the server call what is there. Without `ctx` only what the address itself says can be
+/// judged; with it, what its name resolves to for the connection that is about to be made.
+async fn check_endpoint(ctx: Option<&Ctx>, endpoint: &str) -> Result<()> {
+    let url = url::Url::parse(endpoint).map_err(|_| Error::invalid("the push address is not a URL"))?;
+    let refused = match url.host() {
+        Some(url::Host::Ipv4(v4)) => !public(v4.into()),
+        Some(url::Host::Ipv6(v6)) => !public(v6.into()),
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            let mut refused = name == "localhost" || name.ends_with(".localhost");
+            // A name that does not resolve here is reached only through a proxy, or not at all.
+            if let Some(ctx) = ctx
+                && !refused
+                && let Ok(found) = ctx.http.policy().connect_addresses(name).await
+            {
+                refused = found.iter().any(|a| !public(a.ip()));
+            }
+            refused
+        }
+        None => return Err(Error::invalid("the push address is not a URL")),
+    };
+    if refused { Err(not_public()) } else { Ok(()) }
+}
+
 /// Keeps a browser for a user; one that was kept for someone else moves to this user.
 pub async fn register(
     db: &mediarr_db::Db,
@@ -240,6 +305,7 @@ pub async fn register(
     if !endpoint.starts_with("https://") || endpoint.len() > 2000 {
         return Err(Error::invalid("the push address is an https address of at most 2000 characters"));
     }
+    check_endpoint(None, &endpoint).await.map_err(|error| Error::invalid(error.to_string()))?;
     if decode_key(&input.p256dh)?.len() != 65 || decode_key(&input.auth)?.len() != 16 {
         return Err(Error::invalid("the keys of the subscription are not a browser's push keys"));
     }
@@ -271,6 +337,11 @@ pub async fn register(
             .await?
         }
     };
+    let kept = subscriptions(db, user_id).await?;
+    let excess = kept.len().saturating_sub(BROWSERS);
+    for old in kept.iter().filter(|s| s.id != row.id).take(excess) {
+        push_subscription::Entity::delete_by_id(old.id).exec(db.conn()).await?;
+    }
     Ok(view(row))
 }
 
@@ -359,6 +430,7 @@ impl WebPush {
     }
 
     async fn push_to(&self, ctx: &Ctx, subscription: &PushSubscriptionView, payload: &Value) -> Result<()> {
+        check_endpoint(Some(ctx), &subscription.endpoint).await?;
         let body = encrypt(&subscription.p256dh, &subscription.auth, payload.to_string().as_bytes())?;
         let authorization = ctx.vapid.authorization(&subscription.endpoint, &self.subject(ctx))?;
         let request = built(
@@ -368,7 +440,10 @@ impl WebPush {
                 .and_then(|r| r.header("Urgency", "normal"))
                 .and_then(|r| r.header("Content-Encoding", "aes128gcm"))
                 .and_then(|r| r.body("application/octet-stream", body)),
-        )?;
+        )?
+        // A push service takes the message where it was sent; one that points elsewhere
+        // could point into the home network.
+        .without_redirects();
         let answer = net::exchange(ctx, "the push service", request).await?;
         match answer.status.as_u16() {
             200..=299 => Ok(()),
