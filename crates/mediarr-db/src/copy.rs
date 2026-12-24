@@ -258,21 +258,19 @@ impl Store {
             ))
             .await
             .map_err(|e| store_error(path, e))?;
-        let moving = !old_names.is_empty();
-        if moving {
+        if old_names.is_empty() {
+            for statement in SCHEMA {
+                conn.execute_unprepared(statement).await.map_err(|e| store_error(path, e))?;
+            }
+        } else {
+            // In one transaction with the index built over the moved names: a copy left
+            // between the two would not be moved again, and would find nothing by name.
             let txn = conn.begin().await.map_err(|e| store_error(path, e))?;
-            for statement in NAMES_MOVED {
+            let rebuild = "INSERT INTO names (names) VALUES ('rebuild')";
+            for statement in NAMES_MOVED.iter().chain(SCHEMA).chain([&rebuild]) {
                 txn.execute_unprepared(statement).await.map_err(|e| store_error(path, e))?;
             }
             txn.commit().await.map_err(|e| store_error(path, e))?;
-        }
-        for statement in SCHEMA {
-            conn.execute_unprepared(statement).await.map_err(|e| store_error(path, e))?;
-        }
-        if moving {
-            conn.execute_unprepared("INSERT INTO names (names) VALUES ('rebuild')")
-                .await
-                .map_err(|e| store_error(path, e))?;
         }
         Ok(Self { conn, path: path.to_path_buf() })
     }
