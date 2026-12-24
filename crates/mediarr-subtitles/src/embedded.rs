@@ -139,9 +139,7 @@ pub async fn probe(fs: &Fs, ffprobe: &Path, path: &Path) -> Result<Probe, String
                     language: tag(stream, "language").to_string(),
                     forced: disposition["forced"].as_i64() == Some(1) || lower.contains("forced"),
                     hearing_impaired: disposition["hearing_impaired"].as_i64() == Some(1)
-                        || ["sdh", "hearing impaired", "cc", "closed captions"].iter().any(|m| {
-                            lower.split(|c: char| !c.is_alphanumeric() && c != ' ').any(|w| w.trim() == *m)
-                        }),
+                        || says_hearing_impaired(&lower),
                     default: disposition["default"].as_i64() == Some(1),
                     title,
                     frames,
@@ -178,8 +176,43 @@ pub async fn refine_with_mediainfo(fs: &Fs, mediainfo: &Path, path: &Path, probe
     }
 }
 
+/// The words of a track's title.
+fn words(title: &str) -> Vec<&str> {
+    title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect()
+}
+
+/// Whether a track's title, in lower case, marks it for the hearing impaired: `English SDH`,
+/// `English [CC]`, but not `non-SDH`.
+fn says_hearing_impaired(title: &str) -> bool {
+    let words = words(title);
+    (0..words.len()).any(|i| {
+        let marked = matches!(words[i], "sdh" | "cc")
+            || matches!(words[i..], ["hearing", "impaired", ..] | ["closed", "caption" | "captions", ..]);
+        marked && !(i > 0 && matches!(words[i - 1], "non" | "no"))
+    })
+}
+
+/// The regional variant a title names for a track tagged as plain Portuguese or Spanish, as
+/// Bazarr reads it.
+fn variant_in_title(code2: &str, title: &str) -> Option<&'static str> {
+    let words = words(title);
+    let any = |exact: &[&str], starts: &[&str]| {
+        words.iter().any(|w| exact.contains(w) || starts.iter().any(|s| w.starts_with(s)))
+    };
+    match code2 {
+        "pt" if any(&["br", "pb", "pob", "ptbr"], &["brasil", "brazil"]) => Some("pb"),
+        "es" if any(&["419", "mx", "spl"], &["latin", "latam", "mexic", "méxic", "mejic", "argent"])
+            || words.windows(2).any(|w| matches!(w, ["es" | "spa", "la"])) =>
+        {
+            Some("ea")
+        }
+        _ => None,
+    }
+}
+
 /// The language of a stream as subtitles count it, with its forced and hearing-impaired
-/// marks. Chinese is told apart by its IETF tag or its title. `fallback` is the language of a
+/// marks. Chinese is told apart by its IETF tag or its title, Brazilian Portuguese and Latin
+/// American Spanish by their title when the tags name no region. `fallback` is the language of a
 /// stream that has none.
 pub fn stream_language(stream: &Stream, fallback: Option<Language>) -> Option<SubLang> {
     let ietf = stream.language_ietf.to_lowercase().replace('_', "-");
@@ -194,13 +227,24 @@ pub fn stream_language(stream: &Stream, fallback: Option<Language>) -> Option<Su
         fallback
     } else {
         let tagged = Language::parse(&stream.language);
-        match (tagged, Language::parse(&ietf)) {
+        let found = match (tagged, Language::parse(&ietf)) {
             (Some(t), Some(i)) if i.official_code2() == t.code2 => Some(i),
             (Some(t), _) => Some(t),
             (None, other) => other,
-        }
+        };
+        // Many releases name the variant in the track's title only.
+        let region_tagged = ietf.contains('-') || stream.language.contains(['-', '_']);
+        found.map(|found| {
+            (!region_tagged)
+                .then(|| variant_in_title(found.code2, &title))
+                .flatten()
+                .and_then(Language::from_code2)
+                .unwrap_or(found)
+        })
     }?;
-    Some(SubLang::new(language, stream.forced, stream.hearing_impaired && !stream.forced))
+    // The title is read again here: what was probed earlier may not have it.
+    let hi = stream.hearing_impaired || says_hearing_impaired(&title);
+    Some(SubLang::new(language, stream.forced, hi && !stream.forced))
 }
 
 /// The ffmpeg output format for a text subtitle codec, and the file extension it is kept with.
