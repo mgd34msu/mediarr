@@ -31,10 +31,12 @@ use mediarr_db::sea_orm::{
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, sea_query::NullOrdering,
 };
 
+use super::folders::{Promises, candidates, names_used};
 use super::{MediaModule, MediaRegistry, MediaTypeDescriptor, fields};
 use crate::entity::{item, root_folder, title, title_link, title_sort, title_version, version_item};
 use crate::error::{Error, Result, unique_as_conflict};
 use crate::events::{Action, EventBus};
+use crate::folders::Folders;
 pub use crate::paging::Page;
 use crate::paging::Paging;
 use crate::tags::Tags;
@@ -451,7 +453,7 @@ pub fn clean_folder_name(name: &str) -> String {
     if trimmed.is_empty() { "Unnamed".to_string() } else { trimmed }
 }
 
-fn check_folder(folder: &str) -> Result<()> {
+pub(super) fn check_folder(folder: &str) -> Result<()> {
     let bad = folder.is_empty()
         || folder == "."
         || folder == ".."
@@ -466,7 +468,7 @@ fn check_folder(folder: &str) -> Result<()> {
     Ok(())
 }
 
-fn join(root: &str, folder: &str) -> String {
+pub(super) fn join(root: &str, folder: &str) -> String {
     let sep = if root.contains('\\') && !root.contains('/') { '\\' } else { '/' };
     format!("{}{sep}{folder}", root.trim_end_matches(['/', '\\']))
 }
@@ -533,7 +535,9 @@ struct CheckedTitle {
 
 #[derive(Debug, Clone)]
 pub struct Library {
-    db: Db,
+    pub(super) db: Db,
+    pub(super) folders: Folders,
+    pub(super) promises: Promises,
     events: EventBus,
     tags: Tags,
     registry: MediaRegistry,
@@ -542,8 +546,17 @@ pub struct Library {
 }
 
 impl Library {
-    pub fn new(db: Db, events: EventBus, tags: Tags, registry: MediaRegistry) -> Self {
-        Self { db, events, tags, registry, profiles: ProfileHook::default(), adders: AdderHook::default() }
+    pub fn new(db: Db, folders: Folders, events: EventBus, tags: Tags, registry: MediaRegistry) -> Self {
+        Self {
+            db,
+            folders,
+            promises: Promises::default(),
+            events,
+            tags,
+            registry,
+            profiles: ProfileHook::default(),
+            adders: AdderHook::default(),
+        }
     }
 
     /// Sets what adds titles of a media type from their metadata.
@@ -632,9 +645,13 @@ impl Library {
         check_foreign_ids(&checked.items, &mut seen)?;
 
         let (descriptor, checked) = (&descriptor, &checked);
-        let hook = &self.profiles;
-        let id =
-            self.db.write(|txn| async move { store_title(&txn, hook, descriptor, checked).await }).await?;
+        let (hook, promises) = (&self.profiles, &self.promises);
+        let recording = promises.recording().await;
+        let id = self
+            .db
+            .write(|txn| async move { store_title(&txn, hook, promises, descriptor, checked).await })
+            .await?;
+        drop(recording);
         let detail = self.get_title(id).await?;
         self.events.publish("title", Action::Created, Some(id), &detail.title);
         Ok(detail)
@@ -647,7 +664,9 @@ impl Library {
         let title = find_title(self.db.conn(), title_id).await?;
         let descriptor = self.registry.require(&title.media_type)?.clone();
         let checked = check_version(&descriptor, self.module(&descriptor)?, &new)?;
-        let (descriptor, checked, hook) = (&descriptor, &checked, &self.profiles);
+        let (descriptor, checked) = (&descriptor, &checked);
+        let (hook, promises) = (&self.profiles, &self.promises);
+        let recording = promises.recording().await;
         let row = self
             .db
             .write(|txn| async move {
@@ -660,7 +679,7 @@ impl Library {
                     .map(|v| v.position + 1)
                     .unwrap_or(0);
                 let profile = resolve_profile(hook, &txn, &title.media_type, checked.profile_id).await?;
-                let created = insert_version(&txn, &title, checked, position, profile).await?;
+                let created = insert_version(&txn, promises, &title, checked, position, profile).await?;
                 let items =
                     item::Entity::find().filter(item::Column::TitleId.eq(title_id)).all(&*txn).await?;
                 insert_version_items(&txn, descriptor, &created, &items).await?;
@@ -669,6 +688,7 @@ impl Library {
                 Ok::<_, Error>(created)
             })
             .await?;
+        drop(recording);
         let title = self.announce(title_id).await?;
         title
             .versions
@@ -697,6 +717,8 @@ impl Library {
             }
         }
         let (name, folder, change, hook) = (&name, &folder, &change, &self.profiles);
+        let promises = &self.promises;
+        let recording = promises.recording().await;
         let title_id = self
             .db
             .write(|txn| async move {
@@ -710,7 +732,10 @@ impl Library {
                 }
                 if change.root_folder_id.is_some() || folder.is_some() {
                     let (root, path) =
-                        place(&txn, &title, &existing, change.root_folder_id, folder.as_deref()).await?;
+                        place(&*txn, &title, &existing, change.root_folder_id, folder.as_deref()).await?;
+                    if path != existing.path {
+                        promises.check(&path, Some(version_id))?;
+                    }
                     active.root_folder_id = Set(Some(root));
                     active.path = Set(path);
                 }
@@ -747,6 +772,7 @@ impl Library {
                 Ok::<_, Error>(title.id)
             })
             .await?;
+        drop(recording);
         let title = self.announce(title_id).await?;
         title
             .versions
@@ -1676,6 +1702,7 @@ fn sort_row(title_id: i64, field: &fields::DataField, data: &serde_json::Value) 
 async fn store_title(
     txn: &DatabaseTransaction,
     hook: &ProfileHook,
+    promises: &Promises,
     descriptor: &MediaTypeDescriptor,
     new: &CheckedTitle,
 ) -> Result<i64> {
@@ -1711,7 +1738,7 @@ async fn store_title(
     insert_items(txn, row.id, None, &new.items, &mut items).await?;
     for (position, version) in new.versions.iter().enumerate() {
         let profile = resolve_profile(hook, txn, &row.media_type, version.profile_id).await?;
-        let created = insert_version(txn, &row, version, position as i32, profile).await?;
+        let created = insert_version(txn, promises, &row, version, position as i32, profile).await?;
         insert_version_items(txn, descriptor, &created, &items).await?;
     }
     settle_exclusive(txn, descriptor, row.id).await?;
@@ -1765,6 +1792,7 @@ async fn store_links(
 
 async fn insert_version(
     txn: &DatabaseTransaction,
+    promises: &Promises,
     title: &title::Model,
     new: &CheckedVersion,
     position: i32,
@@ -1775,9 +1803,10 @@ async fn insert_version(
         Some(path) => (None, path.clone()),
         None => {
             let root = find_root(txn, new.root_folder_id, &title.media_type).await?;
-            (Some(root.id), version_folder(title, new, position, &root)?)
+            (Some(root.id), version_folder(txn, promises, title, new, position, &root).await?)
         }
     };
+    promises.check(&path, None)?;
     let row = title_version::ActiveModel {
         title_id: Set(title.id),
         name: Set(name.clone()),
@@ -1803,8 +1832,11 @@ async fn insert_version(
     Ok(row)
 }
 
-/// The path of a new version inside its root folder.
-fn version_folder(
+/// The path of a new version inside its root folder. A name made here is one that no other
+/// version's folder has; a name that was given is taken as it is.
+async fn version_folder(
+    txn: &DatabaseTransaction,
+    promises: &Promises,
     title: &title::Model,
     new: &CheckedVersion,
     position: i32,
@@ -1826,7 +1858,13 @@ fn version_folder(
                 clean_folder_name(&format!("{base} [{name}]"))
             };
             let cut: String = long.chars().take(200).collect();
-            cut.trim_end_matches([' ', '.']).to_string()
+            let wanted = cut.trim_end_matches([' ', '.']);
+            let used = names_used(txn, &root.path).await?;
+            candidates(wanted, None)
+                .find(|name| {
+                    !used.contains(&name.to_lowercase()) && !promises.is_promised(&join(&root.path, name))
+                })
+                .ok_or_else(|| Error::Internal(format!("there is no free folder name for {wanted}")))?
         }
     };
     check_folder(&folder)?;
@@ -1843,7 +1881,7 @@ fn check_path_length(path: &str) -> Result<()> {
 }
 
 /// The root folder with this id, which must be one of the title's media type.
-async fn find_root(txn: &DatabaseTransaction, id: i64, media_type: &str) -> Result<root_folder::Model> {
+async fn find_root<C: ConnectionTrait>(txn: &C, id: i64, media_type: &str) -> Result<root_folder::Model> {
     let root = root_folder::Entity::find_by_id(id)
         .one(txn)
         .await?
@@ -1876,8 +1914,8 @@ fn containing_root<'r>(
 /// `folder` is one folder name inside the root folder, or a whole path, which must lie inside
 /// the root folder: the one given, else the one of the title's media type that contains it.
 /// With a root folder and no folder, the version keeps the name of its folder.
-async fn place(
-    txn: &DatabaseTransaction,
+pub(super) async fn place<C: ConnectionTrait>(
+    txn: &C,
     title: &title::Model,
     existing: &title_version::Model,
     root_folder_id: Option<i64>,
@@ -2175,11 +2213,11 @@ async fn store_monitored(
     set_states(txn, version.id, &replaced, false).await
 }
 
-async fn find_title<C: ConnectionTrait>(conn: &C, id: i64) -> Result<title::Model> {
+pub(super) async fn find_title<C: ConnectionTrait>(conn: &C, id: i64) -> Result<title::Model> {
     title::Entity::find_by_id(id).one(conn).await?.ok_or_else(|| Error::not_found(format!("title {id}")))
 }
 
-async fn find_version<C: ConnectionTrait>(conn: &C, id: i64) -> Result<title_version::Model> {
+pub(super) async fn find_version<C: ConnectionTrait>(conn: &C, id: i64) -> Result<title_version::Model> {
     title_version::Entity::find_by_id(id)
         .one(conn)
         .await?
