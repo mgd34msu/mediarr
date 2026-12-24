@@ -20,7 +20,8 @@ use mediarr_core::{Core, Error, Result};
 use mediarr_import::{Pipeline, Work};
 use mediarr_metadata::Gateway;
 use mediarr_metadata::fetch::Mode;
-use mediarr_metadata::model::{Episode, Hit, Outcome, Series};
+use mediarr_metadata::gateway::Title as Found;
+use mediarr_metadata::model::{Episode, Freshness, Hit, Series};
 use mediarr_metadata::provider::{Query, Scope};
 use mediarr_releases::naming::build_folder_name;
 use mediarr_releases::service::Releases;
@@ -316,11 +317,22 @@ async fn series_named(gateway: &Gateway, folder: &str) -> Vec<Hit> {
     })
 }
 
-const NOT_A_SERIES: &str = "the metadata service answered with something that is not a series";
+/// The series in an answer of the metadata service.
+fn series_of(answer: mediarr_metadata::Result<(Found, Freshness)>) -> Result<(Series, Freshness)> {
+    match answer? {
+        (Found::Series(series), freshness) => Ok((*series, freshness)),
+        _ => Err(Error::Internal("the metadata service answered with something that is not a series".into())),
+    }
+}
 
-/// The error of a refresh that would have brought another provider's numbers.
-fn kept_as_it_is(reason: &str) -> Error {
-    Error::conflict(format!("the series stays as it is, with the episodes it has: {reason}"))
+/// The place of a provider in the order they are asked in; the last for one that is not asked.
+fn place_in(order: &[String], provider: &str) -> usize {
+    order.iter().position(|p| p == provider).unwrap_or(usize::MAX)
+}
+
+/// Why a refresh changed nothing: it would have brought another provider's numbers.
+fn kept_as_it_is(reason: &str) -> String {
+    format!("the series stays as it is, with the episodes it has: {reason}")
 }
 
 /// What a bulk change does to a series as it is now.
@@ -417,11 +429,74 @@ impl SeriesService {
     /// A series in full from the metadata providers, TVDB first and TMDB and TVmaze after it
     /// unless the user set another order.
     pub async fn fetch(&self, source: &str, id: &str, mode: Mode) -> Result<Series> {
-        let (title, _) = self.gateway()?.title(MEDIA_TYPE, source, id, mode).await?;
-        match title {
-            mediarr_metadata::gateway::Title::Series(series) => Ok(*series),
-            _ => Err(Error::Internal(NOT_A_SERIES.into())),
+        Ok(series_of(self.gateway()?.title(MEDIA_TYPE, source, id, mode).await)?.0)
+    }
+
+    /// A series of the library, read from its providers again, with what each of them answered.
+    ///
+    /// Its seasons and episodes come from the provider that numbers them already, because each
+    /// numbers them its own way, or from TheTVDB, which may take over from any other.
+    /// `Error::NotFound` means that the provider that numbers them has no such series any more.
+    /// When that provider does not answer this fails, whatever the others know, and the series
+    /// is to stay as it is.
+    pub async fn fetch_again(&self, detail: &TitleDetail) -> Result<(Series, Freshness)> {
+        let gateway = self.gateway()?;
+        let title = &detail.title;
+        let mut known: Vec<(String, String)> =
+            data::tvdb_id(title).map(|id| (data::TVDB.to_string(), id.to_string())).into_iter().collect();
+        for scheme in ["tmdb", "tvmaze", "imdb"] {
+            known.extend(title.links.get(scheme).map(|id| (scheme.to_string(), id.clone())));
         }
+        known.extend(title.foreign_id.split_once(':').map(|(s, i)| (s.to_string(), i.to_string())));
+        let numbered_by = data::numbered_by(title);
+        // Asked for by the identifier of the provider that numbers it: only then can that one say
+        // that the series is gone, and the identifier of another may lead it to another series.
+        let own = known.iter().find(|(scheme, _)| numbered_by.as_ref() == Some(scheme));
+        let Some((source, id)) = own.or(known.first()) else {
+            return Err(Error::invalid("the series has no id to refresh it by"));
+        };
+        let order = self.order();
+        let present = match numbered_by.as_deref() {
+            Some(present) if place_in(&order, present) != usize::MAX => present,
+            Some(data::TVDB) => data::TVDB,
+            // Nobody numbers it, or one that is no longer among the sources.
+            _ => return series_of(gateway.title(MEDIA_TYPE, source, id, Mode::Refresh).await),
+        };
+        if present == data::TVDB
+            && let Some(reason) = self.left_out(data::TVDB)
+        {
+            return Err(Error::conflict(kept_as_it_is(&reason)));
+        }
+        let tvdb_first = place_in(&order, data::TVDB) < place_in(&order, present);
+        if tvdb_first && let Some(found) = self.asked_at_tvdb(title).await {
+            return Ok(found);
+        }
+        match series_of(gateway.title_from(MEDIA_TYPE, present, source, id, Mode::Refresh).await) {
+            Ok(found) if found.0.episodes.is_empty() => {
+                // Those of another provider stand in for the episodes this one does not list yet.
+                let filled = series_of(gateway.title(MEDIA_TYPE, source, id, Mode::Normal).await);
+                Ok(filled.ok().filter(|(s, _)| s.sources.first() == found.0.sources.first()).unwrap_or(found))
+            }
+            Err(Error::NotFound(what)) => {
+                let taken_over =
+                    if tvdb_first || present == data::TVDB { None } else { self.asked_at_tvdb(title).await };
+                taken_over.ok_or(Error::NotFound(what))
+            }
+            Err(Error::Unavailable(why)) => Err(Error::unavailable(kept_as_it_is(&why))),
+            answer => answer,
+        }
+    }
+
+    /// The series as TheTVDB has it, by the identifier the library knows it by there, when that
+    /// provider can be asked and lists its episodes.
+    async fn asked_at_tvdb(&self, title: &Title) -> Option<(Series, Freshness)> {
+        if self.out_of_reach(data::TVDB).is_some() {
+            return None;
+        }
+        let id = data::tvdb_id(title)?.to_string();
+        let gateway = self.gateway().ok()?;
+        let found = gateway.title_from(MEDIA_TYPE, data::TVDB, data::TVDB, &id, Mode::Refresh).await;
+        series_of(found).ok().filter(|(series, _)| !series.episodes.is_empty())
     }
 
     /// The metadata providers of series in their order.
@@ -456,8 +531,9 @@ impl SeriesService {
 
     /// Refuses seasons and episodes of another provider than the one the library has them from
     /// when they would push out episodes: with those go their files and what is monitored.
-    /// TheTVDB may take over from any other, since releases are numbered as it does. Another
-    /// provider may when the user put it first and it has every episode of the library.
+    /// TheTVDB may take over from any other and none from it, since releases are numbered as it
+    /// does. Among the others, one that is asked before the present one may when it has every
+    /// episode of the library.
     fn check_numbering(&self, detail: &TitleDetail, series: &Series) -> Result<()> {
         let (Some(present), Some(first)) = (data::numbered_by(&detail.title), series.sources.first()) else {
             return Ok(());
@@ -466,13 +542,11 @@ impl SeriesService {
             return Ok(());
         }
         let order = self.order();
-        let place = |provider: &str| order.iter().position(|p| p == provider).unwrap_or(usize::MAX);
         let has_all = || {
             let places: HashSet<(i32, i32)> = series.episodes.iter().map(|e| (e.season, e.number)).collect();
             data::episodes(detail).iter().all(|e| places.contains(&(e.season, e.number)))
         };
-        let present_answers = present != data::TVDB || self.out_of_reach(&present).is_none();
-        if place(first) < place(&present) && present_answers && has_all() {
+        if present != data::TVDB && place_in(&order, first) < place_in(&order, &present) && has_all() {
             return Ok(());
         }
         let reason = format!(
@@ -480,7 +554,7 @@ impl SeriesService {
             self.provider_name(&present),
             self.provider_name(first)
         );
-        Err(kept_as_it_is(&reason))
+        Err(Error::conflict(kept_as_it_is(&reason)))
     }
 
     /// The title as it is stored now, without its episodes.
@@ -854,46 +928,22 @@ impl SeriesService {
     async fn read_again(&self, detail: &TitleDetail) -> Result<Vec<i64>> {
         let title = &detail.title;
         let title_id = title.id;
-        let (source, id) = ["tvdb", "tmdb", "tvmaze", "imdb"]
-            .iter()
-            .find_map(|scheme| title.links.get(*scheme).map(|id| (*scheme, id.clone())))
-            .or_else(|| data::tvdb_id(title).map(|id| ("tvdb", id.to_string())))
-            .or_else(|| title.foreign_id.split_once(':').map(|(s, i)| (s, i.to_string())))
-            .ok_or_else(|| Error::invalid("the series has no id to refresh it by"))?;
-        let numbered_by = data::numbered_by(title);
-        if numbered_by.as_deref() == Some(data::TVDB)
-            && let Some(reason) = self.left_out(data::TVDB)
-        {
-            return Err(kept_as_it_is(&reason));
-        }
-        let fetched = self.gateway()?.title(MEDIA_TYPE, source, &id, Mode::Refresh).await.map_err(Error::from);
-        let (series, freshness) = match fetched {
-            Ok((mediarr_metadata::gateway::Title::Series(series), freshness)) => (*series, freshness),
-            Ok(_) => return Err(Error::Internal(NOT_A_SERIES.into())),
+        let (series, freshness) = match self.fetch_again(detail).await {
+            Ok(found) => found,
             Err(Error::NotFound(what)) => {
-                // Only the provider that numbers the series can say that it is gone. That
-                // another one does not know it means nothing.
+                // A copy that answers in its place may lack the series; the provider itself has
+                // not said so.
+                let numbered_by = data::numbered_by(title);
                 if let Some(reason) = numbered_by.as_deref().and_then(|provider| self.out_of_reach(provider))
                 {
-                    return Err(kept_as_it_is(&reason));
+                    return Err(Error::conflict(kept_as_it_is(&reason)));
                 }
                 self.mark_deleted(title_id).await?;
                 return Err(Error::NotFound(what));
             }
             Err(other) => return Err(other),
         };
-        if let Err(error) = self.check_numbering(detail, &series) {
-            let Some(provider) = numbered_by.as_deref() else { return Err(error) };
-            let report = freshness.sources.iter().find(|r| r.provider == provider);
-            if report.is_some_and(|r| r.outcome == Outcome::Missing) {
-                self.mark_deleted(title_id).await?;
-                return Err(Error::not_found(format!("{} at {}", title.name, self.provider_name(provider))));
-            }
-            return Err(match report.and_then(|report| report.detail.as_deref()) {
-                Some(reason) => kept_as_it_is(reason),
-                None => error,
-            });
-        }
+        self.check_numbering(detail, &series)?;
         let writing = TITLE_DATA.lock().await;
         // Read again: what was stored while the metadata was fetched, such as another series
         // type, is kept.

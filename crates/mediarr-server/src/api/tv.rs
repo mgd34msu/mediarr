@@ -305,11 +305,7 @@ pub async fn set_scene(
 pub async fn refresh_episodes(State(core): State<Core>, Path(id): Path<i64>) -> ApiResult<EpisodeRefresh> {
     let service = series(&core)?;
     let detail = service.detail(id).await?;
-    let (source, key) = ["tvdb", "tmdb", "tvmaze"]
-        .iter()
-        .find_map(|s| detail.title.links.get(*s).map(|v| (*s, v.clone())))
-        .ok_or_else(|| ApiError::invalid("the series has no id at a provider"))?;
-    let fetched = service.fetch(source, &key, mediarr_metadata::fetch::Mode::Refresh).await?;
+    let (fetched, _) = service.fetch_again(&detail).await?;
     let kind = SeriesType::of(&detail.title);
     Ok(Json(service.refresh_episodes(id, &fetched, kind).await?))
 }
