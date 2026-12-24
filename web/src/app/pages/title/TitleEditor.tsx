@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { TagPicker } from "@/app/TagPicker";
 import { apiDelete, apiPost, apiPut } from "@/lib/api";
@@ -65,6 +65,13 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
     onDone();
     onClose();
   };
+  const queryClient = useQueryClient();
+  // A removal that fails part way has removed some of the titles: the lists are read again and
+  // nothing stays chosen, so that the next try does not ask for titles that are gone.
+  const removeFailed = () => {
+    for (const key of ["title", "mediaFile"]) void queryClient.invalidateQueries({ queryKey: [key] });
+    finish();
+  };
   const save = useAction(
     async () => {
       const changed = await apiPut<Title[]>(`/${type.api}/editor`, {
@@ -104,7 +111,7 @@ export function TitleEditor({ type, ids, onClose, onDone }: { type: MediaTypeDes
         footer={
           <>
             <Button onClick={() => setRemoving(false)}>{t("Back")}</Button>
-            <Button variant="danger" busy={remove.isPending} onClick={() => remove.mutate(undefined)}>
+            <Button variant="danger" busy={remove.isPending} onClick={() => remove.mutate(undefined, { onError: removeFailed })}>
               {one ? t("Remove {titleLabel}", { titleLabel: singular }) : t("Remove {plural}", { plural })}
             </Button>
           </>
