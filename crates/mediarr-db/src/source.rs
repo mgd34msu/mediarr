@@ -37,9 +37,8 @@ fn plain(name: &str) -> bool {
 /// Refuses a database whose write-ahead log holds anything, with the way to fold the log
 /// into the file.
 async fn refuse_with_log(path: &Path) -> Result<(), Error> {
-    let unreadable = |file: &Path, e: std::io::Error| {
-        Error::Source(format!("{} cannot be read: {e}", file.display()))
-    };
+    let unreadable =
+        |file: &Path, e: std::io::Error| Error::Source(format!("{} cannot be read: {e}", file.display()));
     // SQLite keeps the log beside the file a link leads to.
     let real = tokio::fs::canonicalize(path).await.map_err(|e| unreadable(path, e))?;
     let mut log = real.into_os_string();
