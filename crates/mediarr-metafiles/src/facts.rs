@@ -2,7 +2,7 @@
 //! is what the media type's module keeps from the metadata providers. Every part is optional;
 //! a title that has none of it still gets files with what it has.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
@@ -404,18 +404,25 @@ impl Contents {
                 by_file.insert(file.id, held);
             }
         }
+        // An artist can have tens of thousands of tracks, so nothing below looks through all items
+        // for each of them.
+        let mut below: HashMap<i64, Vec<&Item>> = HashMap::new();
+        for item in items {
+            if let Some(parent) = item.parent_id {
+                below.entry(parent).or_default().push(item);
+            }
+        }
+        let held_items: HashSet<i64> = media.iter().flat_map(|f| f.item_ids.iter().copied()).collect();
         let mut groups: Vec<GroupFacts> = items
             .iter()
-            .filter(|item| {
-                item.parent_id.is_none() && items.iter().any(|child| child.parent_id == Some(item.id))
-            })
-            .map(|item| {
+            .filter(|item| item.parent_id.is_none())
+            .filter_map(|item| Some((item, below.get(&item.id)?)))
+            .map(|(item, children)| {
                 // The release whose tracks files hold, else the first (an album's).
-                let children: Vec<&Item> = items.iter().filter(|c| c.parent_id == Some(item.id)).collect();
                 let held = |child: &&&Item| {
-                    items.iter().any(|t| {
-                        t.parent_id == Some(child.id) && media.iter().any(|f| f.item_ids.contains(&t.id))
-                    })
+                    below
+                        .get(&child.id)
+                        .is_some_and(|tracks| tracks.iter().any(|t| held_items.contains(&t.id)))
                 };
                 let release = children.iter().find(held).or(children.first()).filter(|c| c.kind == "release");
                 let label = release.and_then(|r| match r.data.get("labels") {
