@@ -181,12 +181,13 @@ async fn gemini(
         let mut attempts = 0;
         loop {
             attempts += 1;
+            // The key goes in a header: a failed request is reported with its whole address.
             let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-                settings.gemini_model.trim(),
-                keys[key % keys.len()].trim()
+                "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+                settings.gemini_model.trim()
             );
             let request = Request::post(&url)
+                .and_then(|r| r.header("x-goog-api-key", keys[key % keys.len()].trim()))
                 .and_then(|r| r.json(&payload))
                 .map_err(|e| e.to_string())?
                 .timeout(Duration::from_secs(300));
