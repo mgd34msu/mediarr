@@ -146,6 +146,7 @@ pub fn detect_language(text: &str) -> Option<Language> {
             0x0370..=0x03FF => "el",
             0x0590..=0x05FF => "he",
             0x0600..=0x06FF => "ar",
+            0x0900..=0x097F => "hi",
             0x0E00..=0x0E7F => "th",
             0x3040..=0x30FF => "ja",
             0xAC00..=0xD7AF => "ko",
@@ -294,9 +295,19 @@ impl Subtitles {
                     let forced = marks.iter().any(|m| crate::language::FORCED_MARKS.contains(m));
                     let hi = marks.iter().any(|m| crate::language::HI_MARKS.contains(m));
                     let bytes = if size < 5 * 1024 * 1024 { fs.read(&entry.path).await.ok() } else { None };
-                    bytes
-                        .and_then(|b| detect_language(&encoding::decode(&b, None).0))
-                        .map(|l| SubLang::new(l, forced, hi && !forced))
+                    let told = bytes.and_then(|b| detect_language(&encoding::decode(&b, None).0));
+                    // `Movie.hi.srt` is how Mediarr names a Hindi subtitle, unless its names leave
+                    // the language out. With text in another language it is one for the hearing
+                    // impaired.
+                    let named_hindi = !settings.single_language && matches!(marks.as_slice(), ["hi", _]);
+                    if named_hindi
+                        && (told.is_none_or(|l| l.code2 == "hi")
+                            || self.was_saved_as(media, &entry.path, "hi").await)
+                    {
+                        Language::from_code2("hi").map(SubLang::plain)
+                    } else {
+                        told.map(|l| SubLang::new(l, forced, hi && !forced))
+                    }
                 }
             };
             if let Some(lang) = lang {
@@ -304,6 +315,17 @@ impl Subtitles {
             }
         }
         Some(out)
+    }
+
+    /// Whether Mediarr saved a subtitle file as one in this language.
+    async fn was_saved_as(&self, media: &SubtitleMedia, path: &Path, language: &str) -> bool {
+        let saved = history::Entity::find()
+            .filter(history::Column::MediaFileId.eq(media.file_id))
+            .filter(history::Column::SubtitlesPath.eq(path.display().to_string()))
+            .filter(history::Column::Language.eq(language))
+            .one(self.db().conn())
+            .await;
+        matches!(saved, Ok(Some(_)))
     }
 
     /// Records what subtitles a media file has, and works out which it is missing.
@@ -1398,7 +1420,7 @@ impl Subtitles {
                 under(sync.use_threshold_episode, sync.threshold_episode)
             }
         {
-            match self.sync_path(media, &path, &doc, None, false).await {
+            match self.sync_path(media, &path, &doc, None, None).await {
                 Ok(outcome) => message.push_str(&format!(" {}", capitalize(&outcome))),
                 Err(error) => tracing::warn!(path = %path.display(), %error, "subtitle not synced"),
             }
@@ -1888,14 +1910,15 @@ impl Subtitles {
     }
 
     /// Syncs a subtitle file; the aligned subtitle replaces it when the sync is good enough.
-    /// Returns what happened.
+    /// With `record`, the subtitle's language, the history gets a record of it. Returns what
+    /// happened.
     async fn sync_path(
         &self,
         media: &SubtitleMedia,
         path: &Path,
         doc: &SubDoc,
         input: Option<&SubtitleSyncInput>,
-        record: bool,
+        record: Option<SubLang>,
     ) -> Result<String> {
         let _permit = self.inner.syncs.acquire().await.map_err(|e| Error::internal(e.to_string()))?;
         let mut settings = self.settings();
@@ -1953,36 +1976,21 @@ impl Subtitles {
             let label = encoding::decode(&self.core().fs().read(path).await?, None).1;
             self.write_doc(path, synced, label).await?;
         }
-        if record && outcome.accepted {
-            let lang = parse_file_name(
-                &media.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
-                &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            );
-            let key = lang.map(|l| l.key());
-            let message = format!(
-                "{} subtitles {}.",
-                key.as_deref().map(language_name).unwrap_or_default(),
-                outcome.message
-            );
+        if let Some(lang) = record.filter(|_| outcome.accepted) {
+            let key = lang.key();
+            let message = format!("{} subtitles {}.", language_name(&key), outcome.message);
             self.record(
                 media,
                 HistoryAction::Synced,
                 Record {
-                    language: key.clone(),
+                    language: Some(key.clone()),
                     description: message.clone(),
                     subtitles_path: Some(path.display().to_string()),
                     ..Record::default()
                 },
             )
             .await?;
-            self.after_change(
-                media,
-                Some(path),
-                key.as_deref().unwrap_or_default(),
-                HistoryAction::Synced,
-                &message,
-            )
-            .await;
+            self.after_change(media, Some(path), &key, HistoryAction::Synced, &message).await;
         }
         if outcome.accepted { Ok(outcome.message) } else { Err(Error::Unavailable(outcome.message)) }
     }
@@ -1992,7 +2000,8 @@ impl Subtitles {
         let (row, media, path) = self.external(id).await?;
         let lang = Language::from_code2(&row.language);
         let (doc, _) = self.read_doc(&path, lang.as_ref(), media.fps).await?;
-        let message = self.sync_path(&media, &path, &doc, Some(&input), true).await?;
+        let marked = lang.map(|language| SubLang::new(language, row.forced, row.hi));
+        let message = self.sync_path(&media, &path, &doc, Some(&input), marked).await?;
         Ok(SubtitleActionResult {
             message: capitalize(&message),
             subtitle: self.track_at(media.file_id, &path).await?,

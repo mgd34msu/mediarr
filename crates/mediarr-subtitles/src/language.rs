@@ -437,6 +437,15 @@ pub fn parse_file_name(video_stem: &str, file_name: &str) -> Option<SubLang> {
             language = Some(found);
         }
     }
+    // `hi` is the code of Hindi too, and before another mark it is nothing else: Mediarr writes
+    // `Movie.hi.forced.srt` and `Movie.hi.hi.srt`.
+    if language.is_none()
+        && let [.., "hi", mark] = tokens.as_slice()
+        && (HI_MARKS.contains(mark) || FORCED_MARKS.contains(mark))
+    {
+        let forced = FORCED_MARKS.contains(mark);
+        return Language::from_code2("hi").map(|language| SubLang { language, forced, hi: !forced });
+    }
     language.map(|language| SubLang { language, forced, hi: hi && !forced })
 }
 
