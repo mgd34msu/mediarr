@@ -540,7 +540,7 @@ function ItemRow({
   const what = (
     <span className="min-w-0 flex-1">
       <span className="font-medium">{label}</span>
-      {name ? <span className="text-ink-muted"> · {name}</span> : null}
+      {name ? <span className="text-ink-muted"> · <bdi>{name}</bdi></span> : null}
       {listed.length > 0 ? <span className="block text-xs text-ink-muted">{listed.join(" · ")}</span> : null}
     </span>
   );

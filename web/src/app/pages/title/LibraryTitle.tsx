@@ -290,7 +290,7 @@ export function TitleFiles({ title }: { title: TitleDetail }) {
         // The table scrolls sideways instead.
         <span className="block min-w-48 wrap-anywhere">
           {file.relativePath}
-          {title.versions.length > 1 ? <span className="text-ink-muted"> · {versions.get(file.versionId)}</span> : null}
+          {title.versions.length > 1 ? <span className="text-ink-muted"> · <bdi>{versions.get(file.versionId)}</bdi></span> : null}
         </span>
       ),
     },
