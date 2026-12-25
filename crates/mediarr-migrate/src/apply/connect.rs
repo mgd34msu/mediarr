@@ -656,15 +656,14 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData, all: &[&SourceDat
             .or_else(|| before.and_then(|t| existing.iter().find(|n| n.id == t && follows(n))))
             .cloned();
         // The one it was before, when nobody has it any more once this record is one with another.
-        let joined_another = current.as_ref().filter(|n| before != Some(n.id));
-        let unused = before
-            .filter(|_| joined_another.is_some())
-            .filter(|old| is_only_of(ctx, src, all, kind, (&id, &ids), *old));
+        let unused = existing.iter().find(|n| {
+            before == Some(n.id)
+                && current.as_ref().is_some_and(|joined| joined.id != n.id)
+                && is_only_of(ctx, src, all, kind, (&id, &ids), n.id)
+        });
         // What was switched on here in that one, and no install knows, goes along.
-        let triggers = match unused.and_then(|old| existing.iter().find(|n| n.id == old)) {
-            Some(old) => triggers_of(record, &old.triggers),
-            None => triggers,
-        };
+        let triggers = unused.map_or(triggers, |old| triggers_of(record, &old.triggers));
+        let unused = unused.is_some();
         // One that goes elsewhere now does so for every install that has it.
         if let Some(current) = current.as_mut().filter(|n| same_place(&settings, &n.settings) == Some(false))
             && let Some(stored) = current.settings.as_object_mut()
@@ -789,7 +788,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData, all: &[&SourceDat
                 }
             }
         };
-        let told = match current.as_ref().filter(|_| unused.is_some()) {
+        let told = match current.as_ref().filter(|_| unused) {
             Some(other) => format!("{name} (one with {} from now on)", other.name),
             None if silenced => format!("{name} (switched off)"),
             None => name.clone(),
@@ -853,7 +852,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData, all: &[&SourceDat
                 media_types: input.media_types.unwrap_or_default(),
             });
             if let Some(old) = before.filter(|old| *old != stand_in) {
-                leave(ctx, src, &service, &mut existing, old, &media, unused.is_some()).await;
+                leave(ctx, src, &service, &mut existing, old, &media, unused).await;
             }
             continue;
         }
@@ -893,7 +892,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData, all: &[&SourceDat
                 existing.retain(|n| n.id != view.id);
                 existing.push(service.store().get(view.id).await?.into());
                 if let Some(old) = before.filter(|old| *old != view.id) {
-                    leave(ctx, src, &service, &mut existing, old, &media, unused.is_some()).await;
+                    leave(ctx, src, &service, &mut existing, old, &media, unused).await;
                 }
             }
             Err(e) => {
