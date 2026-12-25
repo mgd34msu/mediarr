@@ -234,6 +234,25 @@ impl Ctx {
         kept.print.as_deref()?.split_once(LACKS).map(|(_, what)| what)
     }
 
+    /// Whether a source record was imported by a version of Mediarr that did not note what the
+    /// source said of it. No, when the run is to import such records again anyway.
+    pub fn unnoted(&self, src: &SourceData, kind: &str, source_id: &str) -> bool {
+        let kept = self.maps.get(&Self::key(src, kind, source_id));
+        !self.overwrite && kept.is_some_and(|kept| kept.print.is_none())
+    }
+
+    /// Whether an install was last imported by a version of Mediarr that noted of no record what
+    /// the install said, so that this run cannot tell what was changed there since. Every install
+    /// has records of one of the kinds asked for, and each of those is noted with it now.
+    pub fn never_noted(&self, src: &SourceData) -> bool {
+        const NOTED: [&str; 4] = ["version", "indexer", "subtitleProfile", "user"];
+        let app = src.app.map(|a| a.as_str()).unwrap_or_default();
+        let of_it = || self.maps.iter().filter(|(k, _)| k.app == app && k.instance == src.instance);
+        !self.overwrite
+            && of_it().all(|(_, kept)| kept.print.is_none())
+            && of_it().any(|(key, _)| NOTED.contains(&key.kind.as_str()))
+    }
+
     /// Whether the source says something else of a record than when it was imported.
     pub fn changed(&self, src: &SourceData, kind: &str, source_id: &str, print: &str) -> bool {
         let kept = self.maps.get(&Self::key(src, kind, source_id));

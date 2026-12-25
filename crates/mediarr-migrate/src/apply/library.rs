@@ -1659,8 +1659,14 @@ async fn title(
     };
     let item_count: usize = nodes.iter().map(Node::count).sum();
     let source_files: Vec<&Value> = lib.files.get(&source_numeric).cloned().unwrap_or_default();
-    if own.is_some() && found.is_none() && before.is_some() && !changes.any() {
+    // Whether the install changed it since is not known of one that was imported by a version that
+    // noted nothing: it stays removed then as well.
+    let unnoted = own.filter(|_| !shared && ctx.unnoted(src, "version", &source_id));
+    if own.is_some() && found.is_none() && (unnoted.is_some() || before.is_some() && !changes.any()) {
         // The title, or the version of it this install is, was removed here and stays so.
+        if let Some(own) = unnoted {
+            ctx.remember_quietly(src, "version", &source_id, own, &print).await?;
+        }
         ctx.tally.found(&src.key, "version", 1);
         ctx.tally.found(&src.key, "item", item_count);
         ctx.tally.found(&src.key, "mediaFile", source_files.len());

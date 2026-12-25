@@ -545,6 +545,8 @@ impl Migrator {
             }
         };
         ctx.tally = tally;
+        let unnoted: Vec<&str> = data.iter().filter(|s| ctx.never_noted(s)).map(|s| s.key.as_str()).collect();
+        let unnoted = unnoted.join(", ");
         ctx.addresses = stored.sources.iter().filter_map(|s| Some((s.key.clone(), s.url.clone()?))).collect();
         let applied = apply::apply(&mut ctx, &data, prowlarr_hosts).await;
         let tally = std::mem::take(&mut ctx.tally);
@@ -571,6 +573,17 @@ impl Migrator {
                 report.status = "failed".into();
                 report.message = format!("the import stopped: {e}");
             }
+        }
+        if !unnoted.is_empty() {
+            tracing::warn!(
+                installs = unnoted,
+                "imported before by a version that did not note what they said"
+            );
+            report.message.push_str(&format!(
+                "; an earlier version of Mediarr imported {unnoted} and did not note what was set there, so \
+                 this import writes everything again, over what was changed in Mediarr since, and brings back \
+                 what was removed in Mediarr, except titles; later imports leave both as they are"
+            ));
         }
         if !hindrances.is_empty() {
             let why = hindrances.join("; ");
