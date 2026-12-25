@@ -123,6 +123,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -488,6 +498,16 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1388,6 +1408,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -1740,6 +1770,16 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4472,28 +4512,6 @@
               "format": "int64",
               "minimum": 0
             }
-          },
-          {
-            "name": "pastDays",
-            "in": "query",
-            "description": "Days before today.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
-            }
-          },
-          {
-            "name": "futureDays",
-            "in": "query",
-            "description": "Days after today.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
-            }
           }
         ],
         "responses": {
@@ -4956,6 +4974,16 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12656,6 +12684,16 @@
           "204": {
             "description": "Deleted"
           },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "403": {
             "description": "`refused`: the request was made by a page of another site.",
             "content": {
@@ -12668,6 +12706,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
               "application/json": {
                 "schema": {
@@ -13358,6 +13406,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -13591,6 +13649,16 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid`: the request cannot be carried out as given: a value that is not accepted, a\nparameter that does not parse, a body that is not JSON. The message says what to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
               }
             }
           },
@@ -18517,7 +18585,7 @@
         "tags": [
           "History"
         ],
-        "summary": "Marks the download a grab started as failed: it is removed from its client, the release is\nblocklisted and another release is searched for, as for any failed download. This can only\nbe done while Mediarr still follows the download (it is in the queue); once it was\nimported or removed there is nothing left to fail, and the answer says so.",
+        "summary": "Marks the download a grab started as failed: the release is blocklisted and another one is\nsearched for, as for any failed download. While it is in the queue, the download is removed\nfrom its client too. Once it was imported or has left the queue, its client and the files\nimported from it are left alone.",
         "operationId": "markMediaHistoryFailed",
         "parameters": [
           {
@@ -18590,7 +18658,7 @@
         "tags": [
           "Requests"
         ],
-        "summary": "Deletes the files of one version of a title and stops tracking that version, then marks it\ndeleted: the 4K version when `is4k` is set, otherwise the standard one. Answers `404` when\nthe title has no such version, and `409` when the title has further versions, which are\nremoved only by deleting the whole title. Refused in safe mode.",
+        "summary": "Deletes the files of one version of a title and stops tracking that version, then marks it\ndeleted: the 4K version when `is4k` is set, otherwise the standard one. When the title has\nfurther versions they stay, with their files; when the choice names every version the whole\ntitle is removed. Answers `404` when the title has no such version. Refused in safe mode.",
         "operationId": "deleteRequestedTitleFiles",
         "parameters": [
           {
@@ -21025,7 +21093,7 @@
         "tags": [
           "Metadata"
         ],
-        "summary": "A picture of a provider, served from the data directory: fetched once and kept, so that\nthe browser never has to contact a provider.",
+        "summary": "A picture of a provider, served from the data directory: fetched once and kept, so that\nthe browser never has to contact a provider. One that does not come within two seconds is\nanswered with 503 and `Retry-After`, and is fetched on meanwhile.",
         "operationId": "getMetadataImage",
         "parameters": [
           {
@@ -23645,6 +23713,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -23918,6 +23996,16 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27131,6 +27219,16 @@
               }
             }
           },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "413": {
             "description": "`invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,\nimports of existing folders and manual imports).",
             "content": {
@@ -27224,6 +27322,16 @@
           },
           "404": {
             "description": "`not_found`: what the address names does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the request cannot be carried out in the current state, for example\nbecause the name is taken.",
             "content": {
               "application/json": {
                 "schema": {
@@ -31120,6 +31228,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -31479,6 +31597,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -31791,6 +31919,16 @@
           },
           "500": {
             "description": "`internal`: something went wrong on the server; its log has the details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
             "content": {
               "application/json": {
                 "schema": {
@@ -37870,6 +38008,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "`unavailable`: no provider that could answer could be asked, and nothing of theirs is in\nthe cache: none has a key, their keys were refused, they asked to be left alone for now,\nor they cannot be reached. The message says which and why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -38581,7 +38729,7 @@
           "Library"
         ],
         "summary": "Adds another tracked version to a title.",
-        "description": "Every item starts in the version's monitored state, except items of an exclusive kind: of\nthose the version starts with the same ones monitored as the title's first version.",
+        "description": "Every item starts in the version's monitored state, except items of an exclusive kind: of\nthose the version starts with the same ones monitored as the title's first version. The files\nits folder holds already are taken in a little later.",
         "operationId": "addVersion",
         "parameters": [
           {
@@ -47067,6 +47215,7 @@
           "parts",
           "requests",
           "presence",
+          "libraryVersions",
           "openIssues",
           "blocklisted",
           "versionName",
@@ -47137,6 +47286,13 @@
               "$ref": "#/components/schemas/MediaServerPresence"
             },
             "description": "Where the media servers have it."
+          },
+          "libraryVersions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryVersion"
+            },
+            "description": "The versions of the title that are in the library, with whether each is the 4K one.\nEmpty when the title is not in the library."
           },
           "openIssues": {
             "type": "integer",
@@ -50451,6 +50607,13 @@
               "boolean",
               "null"
             ]
+          },
+          "container": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The container of the video, when the indexer names it: `MKV`, `VOB`, `ISO`, `M2TS`."
           }
         }
       },
@@ -51349,6 +51512,22 @@
           "warning",
           "error"
         ]
+      },
+      "LibraryVersion": {
+        "type": "object",
+        "description": "A version of a title as it is in the library, and whether it is the one 4K requests go to.\nThe request page uses this to say exactly which files a delete takes.",
+        "required": [
+          "name",
+          "is4k"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "is4k": {
+            "type": "boolean"
+          }
+        }
       },
       "LimitStatus": {
         "type": "object",
@@ -52896,6 +53075,13 @@
             ],
             "description": "Where the file was before it was imported, or before Mediarr renamed it for the first\ntime."
           },
+          "releaseType": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For an episode file, what the release it came from holds, such as `seasonPack`; absent\nwhen only the names above say it."
+          },
           "indexerFlags": {
             "type": "array",
             "items": {
@@ -53952,7 +54138,7 @@
             "$ref": "#/components/schemas/UserQuotaLimit",
             "description": "How many of these one user may request, unless the user has their own limit.",
             "default": {
-              "days": 0,
+              "days": 7,
               "limit": 0
             }
           }
@@ -54401,7 +54587,7 @@
                 "fourKVersionName": "4K",
                 "profileId": null,
                 "quota": {
-                  "days": 0,
+                  "days": 7,
                   "limit": 0
                 },
                 "rootFolderId": null,
@@ -54418,7 +54604,7 @@
                 "fourKVersionName": "4K",
                 "profileId": null,
                 "quota": {
-                  "days": 0,
+                  "days": 7,
                   "limit": 0
                 },
                 "rootFolderId": null,
@@ -54435,7 +54621,7 @@
                 "fourKVersionName": "4K",
                 "profileId": null,
                 "quota": {
-                  "days": 0,
+                  "days": 7,
                   "limit": 0
                 },
                 "rootFolderId": null,
@@ -55959,6 +56145,11 @@
           "merged",
           "skipped",
           "failed",
+          "unchanged",
+          "leftRemoved",
+          "updated",
+          "updatedItems",
+          "leftRemovedItems",
           "skippedReasons",
           "failedReasons"
         ],
@@ -56002,6 +56193,38 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "unchanged": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Imported by an earlier run and not changed at the install since: left as they are here.",
+            "minimum": 0
+          },
+          "leftRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Not changed at the install since an earlier run, but removed here: not brought back.",
+            "minimum": 0
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Imported by an earlier run and changed at the install since, so brought up to date here.\nThose that are still here are counted as merged too.",
+            "minimum": 0
+          },
+          "updatedItems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What was brought up to date, the first ones of each kind."
+          },
+          "leftRemovedItems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What was left removed, the first ones of each kind."
           },
           "skippedReasons": {
             "type": "array",
@@ -56261,6 +56484,8 @@
               "merged",
               "skipped",
               "failed",
+              "unchanged",
+              "leftRemoved",
               "message"
             ],
             "properties": {
@@ -56307,6 +56532,16 @@
                 "type": "integer",
                 "format": "int64"
               },
+              "unchanged": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Records no install changed since they were imported, which were left as they are."
+              },
+              "leftRemoved": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Records that were removed here, and which no install changed since."
+              },
               "message": {
                 "type": "string"
               }
@@ -56339,6 +56574,10 @@
           "dryRun": {
             "type": "boolean",
             "description": "Read everything and report what would be done, without importing anything."
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Import everything again over what is here: records no install changed since the last\nrun undo what was changed in Mediarr, and those removed in Mediarr come back. Without\nit, a record is taken over again only when the install changed it."
           }
         },
         "additionalProperties": false
@@ -56357,6 +56596,8 @@
           "merged",
           "skipped",
           "failed",
+          "unchanged",
+          "leftRemoved",
           "message"
         ],
         "properties": {
@@ -56402,6 +56643,16 @@
           "failed": {
             "type": "integer",
             "format": "int64"
+          },
+          "unchanged": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Records no install changed since they were imported, which were left as they are."
+          },
+          "leftRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Records that were removed here, and which no install changed since."
           },
           "message": {
             "type": "string"
@@ -58355,6 +58606,16 @@
                   "format": "int64"
                 },
                 "description": "Ids of tags: only titles with one of them are told about."
+              },
+              "mediaTypes": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "Ids of media types: only their titles are told about, and with none those of every one.\nWhat is about no title, and notices of requests and issues, are always told. Left out, a\nstored notification keeps its own."
               }
             }
           }
@@ -58607,6 +58868,7 @@
               "settings",
               "enabled",
               "tags",
+              "mediaTypes",
               "createdAt",
               "updatedAt"
             ],
@@ -58637,6 +58899,13 @@
                   "type": "integer",
                   "format": "int64"
                 }
+              },
+              "mediaTypes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Ids of the media types it is told about; empty for every one."
               },
               "status": {
                 "oneOf": [
@@ -59219,6 +59488,7 @@
           "isSeasonExtra",
           "isSplitEpisode",
           "isMiniSeries",
+          "isSeasonTitle",
           "special",
           "seasonPart"
         ],
@@ -59278,6 +59548,10 @@
           },
           "isMiniSeries": {
             "type": "boolean"
+          },
+          "isSeasonTitle": {
+            "type": "boolean",
+            "description": "The release has no number and `series_title` may be the title of one season: which one,\nand whether it is one at all, only the names listed for the series tell."
           },
           "special": {
             "type": "boolean"
@@ -62281,6 +62555,10 @@
             "type": "boolean",
             "description": "A search for an anime series: it goes to the indexers' anime categories."
           },
+          "daily": {
+            "type": "boolean",
+            "description": "A search for a daily series, whose episodes are named by their date: its season is the\nyear of the dates, which releases write as `2024` and not as `S2024`."
+          },
           "protocol": {
             "oneOf": [
               {
@@ -62659,6 +62937,7 @@
           "networks",
           "certifications",
           "genres",
+          "keywords",
           "ratings",
           "popularity",
           "website",
@@ -62764,6 +63043,12 @@
             }
           },
           "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keywords": {
             "type": "array",
             "items": {
               "type": "string"
@@ -68986,7 +69271,7 @@
             "type": "integer",
             "format": "int32",
             "description": "The period, in days.",
-            "default": 0,
+            "default": 7,
             "minimum": 0
           }
         }

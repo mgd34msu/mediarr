@@ -3434,10 +3434,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Marks the download a grab started as failed: it is removed from its client, the release is
-         *     blocklisted and another release is searched for, as for any failed download. This can only
-         *     be done while Mediarr still follows the download (it is in the queue); once it was
-         *     imported or removed there is nothing left to fail, and the answer says so.
+         * Marks the download a grab started as failed: the release is blocklisted and another one is
+         *     searched for, as for any failed download. While it is in the queue, the download is removed
+         *     from its client too. Once it was imported or has left the queue, its client and the files
+         *     imported from it are left alone.
          */
         post: operations["markMediaHistoryFailed"];
         delete?: never;
@@ -3458,9 +3458,9 @@ export interface paths {
         post?: never;
         /**
          * Deletes the files of one version of a title and stops tracking that version, then marks it
-         *     deleted: the 4K version when `is4k` is set, otherwise the standard one. Answers `404` when
-         *     the title has no such version, and `409` when the title has further versions, which are
-         *     removed only by deleting the whole title. Refused in safe mode.
+         *     deleted: the 4K version when `is4k` is set, otherwise the standard one. When the title has
+         *     further versions they stay, with their files; when the choice names every version the whole
+         *     title is removed. Answers `404` when the title has no such version. Refused in safe mode.
          */
         delete: operations["deleteRequestedTitleFiles"];
         options?: never;
@@ -3946,7 +3946,8 @@ export interface paths {
         };
         /**
          * A picture of a provider, served from the data directory: fetched once and kept, so that
-         *     the browser never has to contact a provider.
+         *     the browser never has to contact a provider. One that does not come within two seconds is
+         *     answered with 503 and `Retry-After`, and is fetched on meanwhile.
          */
         get: operations["getMetadataImage"];
         put?: never;
@@ -7300,7 +7301,8 @@ export interface paths {
         /**
          * Adds another tracked version to a title.
          * @description Every item starts in the version's monitored state, except items of an exclusive kind: of
-         *     those the version starts with the same ones monitored as the title's first version.
+         *     those the version starts with the same ones monitored as the title's first version. The files
+         *     its folder holds already are taken in a little later.
          */
         post: operations["addVersion"];
         delete?: never;
@@ -9832,6 +9834,11 @@ export interface components {
             requests: components["schemas"]["MediaRequestView"][];
             /** @description Where the media servers have it. */
             presence: components["schemas"]["MediaServerPresence"][];
+            /**
+             * @description The versions of the title that are in the library, with whether each is the 4K one.
+             *     Empty when the title is not in the library.
+             */
+            libraryVersions: components["schemas"]["LibraryVersion"][];
             /** Format: int64 */
             openIssues: number;
             blocklisted: boolean;
@@ -10976,6 +10983,8 @@ export interface components {
             categories: components["schemas"]["Category"][];
             indexerFlags: components["schemas"]["IndexerFlag"][];
             scene?: boolean | null;
+            /** @description The container of the video, when the indexer names it: `MKV`, `VOB`, `ISO`, `M2TS`. */
+            container?: string | null;
         };
         /** @description An indexer a user added. */
         IndexerResource: {
@@ -11260,6 +11269,14 @@ export interface components {
         };
         /** @enum {string} */
         Level: "notice" | "warning" | "error";
+        /**
+         * @description A version of a title as it is in the library, and whether it is the one 4K requests go to.
+         *     The request page uses this to say exactly which files a delete takes.
+         */
+        LibraryVersion: {
+            name: string;
+            is4k: boolean;
+        };
         /** @description The rate limit kept for a provider. */
         LimitStatus: {
             /** Format: int32 */
@@ -11880,6 +11897,11 @@ export interface components {
              *     time.
              */
             originalPath: string | null;
+            /**
+             * @description For an episode file, what the release it came from holds, such as `seasonPack`; absent
+             *     when only the names above say it.
+             */
+            releaseType?: string | null;
             indexerFlags: string[];
             /** Format: date-time */
             addedAt: string;
@@ -12385,7 +12407,7 @@ export interface components {
             /**
              * @description How many of these one user may request, unless the user has their own limit.
              * @default {
-             *       "days": 0,
+             *       "days": 7,
              *       "limit": 0
              *     }
              */
@@ -12534,7 +12556,7 @@ export interface components {
              *         "fourKVersionName": "4K",
              *         "profileId": null,
              *         "quota": {
-             *           "days": 0,
+             *           "days": 7,
              *           "limit": 0
              *         },
              *         "rootFolderId": null,
@@ -12551,7 +12573,7 @@ export interface components {
              *         "fourKVersionName": "4K",
              *         "profileId": null,
              *         "quota": {
-             *           "days": 0,
+             *           "days": 7,
              *           "limit": 0
              *         },
              *         "rootFolderId": null,
@@ -12568,7 +12590,7 @@ export interface components {
              *         "fourKVersionName": "4K",
              *         "profileId": null,
              *         "quota": {
-             *           "days": 0,
+             *           "days": 7,
              *           "limit": 0
              *         },
              *         "rootFolderId": null,
@@ -13187,6 +13209,26 @@ export interface components {
             skipped: number;
             /** Format: int64 */
             failed: number;
+            /**
+             * Format: int64
+             * @description Imported by an earlier run and not changed at the install since: left as they are here.
+             */
+            unchanged: number;
+            /**
+             * Format: int64
+             * @description Not changed at the install since an earlier run, but removed here: not brought back.
+             */
+            leftRemoved: number;
+            /**
+             * Format: int64
+             * @description Imported by an earlier run and changed at the install since, so brought up to date here.
+             *     Those that are still here are counted as merged too.
+             */
+            updated: number;
+            /** @description What was brought up to date, the first ones of each kind. */
+            updatedItems: string[];
+            /** @description What was left removed, the first ones of each kind. */
+            leftRemovedItems: string[];
             /** @description Why records were skipped, the first ones of each kind. */
             skippedReasons: components["schemas"]["MigrationReason"][];
             /** @description Why records failed, the first ones of each kind. */
@@ -13286,6 +13328,16 @@ export interface components {
             skipped: number;
             /** Format: int64 */
             failed: number;
+            /**
+             * Format: int64
+             * @description Records no install changed since they were imported, which were left as they are.
+             */
+            unchanged: number;
+            /**
+             * Format: int64
+             * @description Records that were removed here, and which no install changed since.
+             */
+            leftRemoved: number;
             message: string;
         } & {
             report: components["schemas"]["MigrationReport"];
@@ -13295,6 +13347,12 @@ export interface components {
             planId: string;
             /** @description Read everything and report what would be done, without importing anything. */
             dryRun?: boolean;
+            /**
+             * @description Import everything again over what is here: records no install changed since the last
+             *     run undo what was changed in Mediarr, and those removed in Mediarr come back. Without
+             *     it, a record is taken over again only when the install changed it.
+             */
+            overwrite?: boolean;
         };
         /** @description A run as it is listed. */
         MigrationRunSummary: {
@@ -13315,6 +13373,16 @@ export interface components {
             skipped: number;
             /** Format: int64 */
             failed: number;
+            /**
+             * Format: int64
+             * @description Records no install changed since they were imported, which were left as they are.
+             */
+            unchanged: number;
+            /**
+             * Format: int64
+             * @description Records that were removed here, and which no install changed since.
+             */
+            leftRemoved: number;
             message: string;
         };
         /** @description An install of a plan, as it is shown: never its key. */
@@ -13970,6 +14038,12 @@ export interface components {
             settings?: unknown;
             /** @description Ids of tags: only titles with one of them are told about. */
             tags?: number[];
+            /**
+             * @description Ids of media types: only their titles are told about, and with none those of every one.
+             *     What is about no title, and notices of requests and issues, are always told. Left out, a
+             *     stored notification keeps its own.
+             */
+            mediaTypes?: string[] | null;
         };
         /** @description One kind of target and what it asks for. */
         NotificationKind: {
@@ -14097,6 +14171,8 @@ export interface components {
             /** @description Whether any announcement is sent at all. */
             enabled: boolean;
             tags: number[];
+            /** @description Ids of the media types it is told about; empty for every one. */
+            mediaTypes: string[];
             status?: components["schemas"]["NotificationStatus"] | null;
             /** Format: date-time */
             createdAt: string;
@@ -14289,6 +14365,11 @@ export interface components {
             isSeasonExtra: boolean;
             isSplitEpisode: boolean;
             isMiniSeries: boolean;
+            /**
+             * @description The release has no number and `series_title` may be the title of one season: which one,
+             *     and whether it is one at all, only the names listed for the series tell.
+             */
+            isSeasonTitle: boolean;
             special: boolean;
             /** Format: int32 */
             seasonPart: number;
@@ -15260,6 +15341,11 @@ export interface components {
             interactive?: boolean;
             /** @description A search for an anime series: it goes to the indexers' anime categories. */
             anime?: boolean;
+            /**
+             * @description A search for a daily series, whose episodes are named by their date: its season is the
+             *     year of the dates, which releases write as `2024` and not as `S2024`.
+             */
+            daily?: boolean;
             protocol?: components["schemas"]["Protocol"] | null;
         };
         /** @description A search across indexers. */
@@ -15413,6 +15499,7 @@ export interface components {
             networks: components["schemas"]["Company"][];
             certifications: components["schemas"]["Certification"][];
             genres: string[];
+            keywords: string[];
             ratings: components["schemas"]["Rating"][];
             /** Format: double */
             popularity: number | null;
@@ -18025,7 +18112,7 @@ export interface components {
             /**
              * Format: int32
              * @description The period, in days.
-             * @default 0
+             * @default 7
              */
             days: number;
         };
@@ -18345,6 +18432,19 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18682,6 +18782,19 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19511,6 +19624,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     allArtistStatistics: {
@@ -19804,6 +19930,19 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -22196,9 +22335,9 @@ export interface operations {
                 unmonitored?: boolean;
                 /** @description Only titles with one of these tags (comma-separated ids). */
                 tags?: string;
-                /** @description Days before today. */
+                /** @description For the iCalendar feed without `start`: how many days back it reaches; 7 when left out. */
                 pastDays?: number;
-                /** @description Days after today. */
+                /** @description For the iCalendar feed without `end`: how many days ahead it reaches; 28 when left out. */
                 futureDays?: number;
             };
             header?: never;
@@ -22616,6 +22755,19 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -29421,6 +29573,18 @@ export interface operations {
                 };
                 content?: never;
             };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description `refused`: the request was made by a page of another site. */
             403: {
                 headers: {
@@ -29432,6 +29596,18 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
+             *     imports of existing folders and manual imports).
+             */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -29997,6 +30173,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `internal`: something went wrong on the server; its log has the details. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     testSavedIndexer: {
@@ -30201,6 +30386,18 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /**
+             * @description `invalid`: the request cannot be carried out as given: a value that is not accepted, a
+             *     parameter that does not parse, a body that is not JSON. The message says what to change.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description `refused`: the request was made by a page of another site. */
@@ -38941,6 +39138,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     deleteMovie: {
@@ -39173,6 +39383,19 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -42003,6 +42226,18 @@ export interface operations {
                 };
             };
             /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
              * @description `invalid`: the body is larger than the server reads (2 MiB; 32 MiB for subtitle files,
              *     imports of existing folders and manual imports).
              */
@@ -42092,6 +42327,18 @@ export interface operations {
             };
             /** @description `not_found`: what the address names does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `conflict`: the request cannot be carried out in the current state, for example
+             *     because the name is taken.
+             */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -45654,6 +45901,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     allSeriesStatistics: {
@@ -45951,6 +46211,19 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     setSceneNumbering: {
@@ -46220,6 +46493,19 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -51747,6 +52033,19 @@ export interface operations {
             };
             /** @description `internal`: something went wrong on the server; its log has the details. */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /**
+             * @description `unavailable`: no provider that could answer could be asked, and nothing of theirs is in
+             *     the cache: none has a key, their keys were refused, they asked to be left alone for now,
+             *     or they cannot be reached. The message says which and why.
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

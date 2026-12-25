@@ -262,6 +262,7 @@ export type Kind = components["schemas"]["Kind"];
 export type Label = components["schemas"]["Label"];
 export type LanguageField = components["schemas"]["LanguageField"];
 export type Level = components["schemas"]["Level"];
+export type LibraryVersion = components["schemas"]["LibraryVersion"];
 export type LimitStatus = components["schemas"]["LimitStatus"];
 export type Link = components["schemas"]["Link"];
 export type ListField = components["schemas"]["ListField"];
