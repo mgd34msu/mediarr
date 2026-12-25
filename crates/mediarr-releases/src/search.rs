@@ -28,7 +28,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 use utoipa::ToSchema;
 
-use crate::criteria::{KnownAlbum, read_album, that_go_on};
+use crate::criteria::{Short, read_album, said_short, that_go_on};
 use crate::custom_formats::{FileFormats, original_language_of};
 use crate::decision::lookups::ReleaseParsing;
 use crate::decision::{
@@ -2387,8 +2387,25 @@ fn map_items(
                     .map(|a| a.id)
                     .collect()
             } else {
-                let named = albums.iter().filter(|a| same_title(kind, &a.name, &album.album_title));
-                one_of_that_name(named.map(|a| a.id).collect(), album.release_year, asked, target)
+                let mut named: Vec<&Item> =
+                    albums.into_iter().filter(|a| same_title(kind, &a.name, &album.album_title)).collect();
+                let said = said_short(&parsed.release_title, &album.album_title);
+                if said.is_some() {
+                    named.retain(|a| short_of(a).is_some());
+                    // What one calls an EP is a single to another.
+                    if named.iter().any(|a| short_of(a) == said) {
+                        named.retain(|a| short_of(a) == said);
+                    }
+                }
+                if named.is_empty() {
+                    let what = match said {
+                        Some(Short::Ep) => " (EP)",
+                        Some(Short::Single) => " (single)",
+                        None => "",
+                    };
+                    return Err(format!("Unknown Album: {}{what}", album.album_title));
+                }
+                one_of_that_name(named, album.release_year, asked, target)
             };
             if found.is_empty() {
                 return Err(format!("Unknown Album: {}", album.album_title));
@@ -2414,33 +2431,20 @@ fn read_again(
     if kind != ReleaseKind::Music {
         return None;
     }
-    let short = |item: &Item| {
-        let kind = item.data.get("albumType").and_then(Value::as_str);
-        kind.is_some_and(|kind| ["EP", "Single"].iter().any(|short| kind.eq_ignore_ascii_case(short)))
-    };
-    let mut albums: Vec<KnownAlbum> = detail
-        .items
-        .iter()
-        .filter(|item| item.kind == "album")
-        .map(|item| KnownAlbum { name: &item.name, short: short(item) })
-        .collect();
+    let mut albums: Vec<&str> =
+        detail.items.iter().filter(|i| i.kind == "album").map(|i| i.name.as_str()).collect();
     // The album the patterns read, when the artist has it.
     let mut read = None;
     if let Some(ParsedAlbum { artist_name, album_title, discography, .. }) = &parsed.album {
         if *discography {
             return None;
         }
-        let had: Vec<KnownAlbum> = albums
-            .iter()
-            .filter(|album| same_title(kind, album.name, album_title))
-            .map(|album| KnownAlbum { name: album_title, ..*album })
-            .collect();
-        if names.has(kind, artist_name) && !had.is_empty() {
+        if names.has(kind, artist_name) && albums.iter().any(|name| same_title(kind, name, album_title)) {
             albums = that_go_on(&albums, album_title);
             if albums.is_empty() {
                 return None;
             }
-            albums.extend(had);
+            albums.push(album_title);
             read = Some(album_title);
         }
     }
@@ -2451,15 +2455,26 @@ fn read_again(
     Some(ParsedRelease { album: Some(album), ..parsed.clone() })
 }
 
+/// What an album of the library is when it is no whole album.
+fn short_of(album: &Item) -> Option<Short> {
+    match album.data.get("albumType").and_then(Value::as_str) {
+        Some(kind) if kind.eq_ignore_ascii_case("EP") => Some(Short::Ep),
+        Some(kind) if kind.eq_ignore_ascii_case("Single") => Some(Short::Single),
+        _ => None,
+    }
+}
+
 /// Several albums of an artist can have one name, as self-titled ones do, and a release is of
-/// one of them: that of the year it names, else one that was asked for, and of those a
-/// monitored one that lacks files.
+/// one of them: that of the year it names, else one that was asked for, else the album before
+/// the EP or single of its name, and of those a monitored one that lacks files.
 fn one_of_that_name(
-    mut named: Vec<i64>,
+    named: Vec<&Item>,
     year: Option<i32>,
     asked: &[i64],
     target: &DecisionTarget,
 ) -> Vec<i64> {
+    let short: Vec<i64> = named.iter().filter(|a| short_of(a).is_some()).map(|a| a.id).collect();
+    let mut named: Vec<i64> = named.iter().map(|a| a.id).collect();
     if named.len() < 2 {
         return named;
     }
@@ -2481,7 +2496,10 @@ fn one_of_that_name(
     if named.iter().any(|id| asked.contains(id)) {
         named.retain(|id| asked.contains(id));
     }
-    let wanted = |id: &i64| of(*id).map_or((true, true), |a| (!a.monitored, !a.has_missing_files));
+    let wanted = |id: &i64| {
+        let state = of(*id).map_or((true, true), |a| (!a.monitored, !a.has_missing_files));
+        (short.contains(id), state)
+    };
     named.into_iter().min_by_key(wanted).into_iter().collect()
 }
 
