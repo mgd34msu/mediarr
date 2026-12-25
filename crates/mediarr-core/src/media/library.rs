@@ -936,7 +936,9 @@ impl Library {
     /// Stops tracking a version. The last version of a title cannot be removed; delete the
     /// title instead.
     pub async fn delete_version(&self, version_id: i64) -> Result<()> {
+        let removing = self.promises.removing();
         let title_id = self.db.write(|txn| async move { remove_version(&txn, version_id).await }).await?;
+        drop(removing);
         self.announce(title_id).await?;
         Ok(())
     }
@@ -1273,7 +1275,9 @@ impl Library {
     }
 
     pub async fn delete_title(&self, title_id: i64) -> Result<()> {
+        let removing = self.promises.removing();
         self.db.write(|txn| async move { remove_title(&txn, title_id).await }).await?;
+        drop(removing);
         self.events.deleted("title", title_id);
         Ok(())
     }

@@ -86,6 +86,35 @@ pub(super) struct Promises {
     /// is made. So whoever makes a promise and then looks into the database finds every folder
     /// that was written without knowing of the promise.
     recording: Arc<RwLock<()>>,
+    /// See [`Library::folder_changes`].
+    changes: Arc<AtomicU64>,
+}
+
+/// Hold this around a change of whose folder is where. It counts the change when it begins and
+/// again when it is over, so that whoever reads the folders in between sees that they changed.
+#[derive(Debug)]
+#[must_use = "the change is counted as over once this is dropped"]
+pub(super) struct FolderChange(Arc<AtomicU64>);
+
+impl FolderChange {
+    fn begin(changes: &Arc<AtomicU64>) -> Self {
+        changes.fetch_add(1, Ordering::SeqCst);
+        Self(changes.clone())
+    }
+}
+
+impl Drop for FolderChange {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// See [`Promises::recording`].
+#[derive(Debug)]
+pub(super) struct Recording<'a> {
+    // Dropped in this order: the change is over before anyone can make a promise.
+    _change: FolderChange,
+    _nobody_promises: RwLockReadGuard<'a, ()>,
 }
 
 /// Compared without regard to case or to how an accent is written, on every disk: a promise is
@@ -97,8 +126,14 @@ fn related_as_written(a: &str, b: &str) -> bool {
 impl Promises {
     /// Hold this around a change that writes the folder of a version to the database, from
     /// before [`Promises::check`] until the change is complete.
-    pub(super) async fn recording(&self) -> RwLockReadGuard<'_, ()> {
-        self.recording.read().await
+    pub(super) async fn recording(&self) -> Recording<'_> {
+        let nobody_promises = self.recording.read().await;
+        Recording { _change: FolderChange::begin(&self.changes), _nobody_promises: nobody_promises }
+    }
+
+    /// Hold this around a change that takes versions out of the database.
+    pub(super) fn removing(&self) -> FolderChange {
+        FolderChange::begin(&self.changes)
     }
 
     /// Promises `path`, unless the version already has a promise or the path is in the way of
@@ -301,6 +336,14 @@ pub(super) fn refusal(path: &str, others: &[FolderOfVersion], title_id: i64) -> 
 }
 
 impl Library {
+    /// A number that is another one after every change of whose folder is where: a version was
+    /// added, given another folder or removed. Whoever keeps the folders of all versions asks
+    /// for it before reading them, and reads them again once it is another one. Links on disk
+    /// are not counted.
+    pub fn folder_changes(&self) -> u64 {
+        self.promises.changes.load(Ordering::SeqCst)
+    }
+
     /// The versions whose folders are `folder`, lie inside it or contain it, leaving out those
     /// for which `leave_out` (given the title and the version) is true. The folders are compared
     /// as they are on disk (see [`Folders::relation`](crate::folders::Folders::relation)). A

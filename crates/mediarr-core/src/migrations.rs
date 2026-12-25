@@ -19,6 +19,7 @@ macro_rules! migration {
     };
 }
 
+mod calendar_indexes;
 mod command_name_index;
 mod command_run;
 mod extra_file_indexes;
@@ -45,6 +46,7 @@ pub fn all() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(command_name_index::CommandNameIndex),
         Box::new(media_file_release_type::MediaFileReleaseType),
         Box::new(mediarr_db::cleanup::AddressesInFailures),
+        Box::new(calendar_indexes::CalendarIndexes),
     ]
 }
 

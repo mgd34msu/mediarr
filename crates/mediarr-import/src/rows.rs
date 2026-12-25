@@ -2,18 +2,18 @@
 //! every item of a media type, so they take only the columns that decide, for many titles in one
 //! query, and read whole rows only for what they answer with.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use mediarr_core::Result;
-use mediarr_core::entity::{item, media_file, title, version_item};
-use mediarr_core::media::library::{Item, Title};
-use mediarr_db::sea_orm::sea_query::extension::postgres::PgExpr;
-use mediarr_db::sea_orm::sea_query::extension::sqlite::SqliteExpr;
-use mediarr_db::sea_orm::sea_query::{Expr, ExprTrait, NullOrdering, Query};
-use mediarr_db::sea_orm::{ColumnTrait, Condition, EntityTrait, Order, QueryFilter, QueryOrder, QuerySelect};
-use mediarr_db::{Backend, Db};
-use serde_json::Value;
+use mediarr_core::entity::{item, media_file, title, title_version, version_item};
+use mediarr_core::media::library::Item;
+use mediarr_db::sea_orm::sea_query::{Expr, ExprTrait, IntoCondition, NullOrdering, Query};
+use mediarr_db::sea_orm::{
+    ColumnTrait, Condition, EntityTrait, JoinType, Order, QueryFilter, QueryOrder, QuerySelect, RelationDef,
+};
+use mediarr_db::{Db, json_text};
+use serde_json::{Value, json};
 
 /// How many ids one query asks about.
 pub(crate) const AT_A_TIME: usize = 500;
@@ -21,15 +21,31 @@ pub(crate) const AT_A_TIME: usize = 500;
 /// The day something comes out on and from when it is out; `None` without a date.
 pub(crate) type Dates = Option<(NaiveDate, DateTime<Utc>)>;
 
-/// Of an item, what says whether it is wanted.
+/// A version of a title, with what a list of wanted things is sorted and searched by.
 #[derive(Debug)]
-pub(crate) struct Node {
+pub(crate) struct Tracked {
+    pub version_id: i64,
+    pub profile_id: Option<i64>,
+    pub title_id: i64,
+    pub title: String,
+    pub sort_name: String,
+}
+
+/// An item with the one above it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Part {
     pub id: i64,
     pub parent_id: Option<i64>,
-    pub kind: String,
-    /// The versions it is monitored in.
-    pub monitored_in: Vec<i64>,
-    pub dates: Dates,
+}
+
+/// What lies below the items of some titles.
+#[derive(Debug, Default)]
+pub(crate) struct Below {
+    /// By the item above, in the order `get_title` lists them; with each, whether it is one of
+    /// a kind of which one below each parent is the monitored one.
+    pub children: HashMap<i64, Vec<(i64, bool)>>,
+    /// Which of those kinds are monitored: the version and the item.
+    pub monitored: HashSet<(i64, i64)>,
 }
 
 /// A recorded file and what it holds.
@@ -40,82 +56,314 @@ pub(crate) struct Holding {
     pub item_ids: Vec<i64>,
 }
 
-/// The items of some titles, per title in the order `get_title` lists them; of one kind only
-/// when `kind` names it. `dates` reads the dates out of the data of an item.
-pub(crate) async fn nodes(
+fn title_of_version() -> RelationDef {
+    title_version::Entity::belongs_to(title::Entity)
+        .from(title_version::Column::TitleId)
+        .to(title::Column::Id)
+        .into()
+}
+
+/// The text a data column holds under `key`, as text also where the database takes a number for
+/// a number.
+fn text_of(db: &Db, column: Expr, key: &str) -> Expr {
+    json_text(db.backend(), column, key).cast_as("text")
+}
+
+/// The versions of the titles of a media type, in the order of its titles, or of the titles
+/// `only`, in the order they are named. `monitored` takes only those that are or are not, and
+/// `without_files` only those no file is recorded for.
+pub(crate) async fn versions(
     db: &Db,
-    titles: &[&Title],
-    kind: Option<&str>,
-    dates: fn(&Value) -> Dates,
-) -> Result<HashMap<i64, Vec<Node>>> {
-    let title_ids: Vec<i64> = titles.iter().map(|title| title.id).collect();
-    let version_ids: Vec<i64> = titles.iter().flat_map(|t| t.versions.iter().map(|v| v.id)).collect();
-    let mut monitored: HashMap<i64, Vec<i64>> = HashMap::new();
-    for chunk in version_ids.chunks(AT_A_TIME) {
-        let states: Vec<(i64, i64)> = version_item::Entity::find()
-            .select_only()
-            .column(version_item::Column::ItemId)
-            .column(version_item::Column::VersionId)
-            .filter(version_item::Column::VersionId.is_in(chunk.iter().copied()))
-            .filter(version_item::Column::Monitored.eq(true))
-            .order_by_asc(version_item::Column::VersionId)
-            .into_tuple()
-            .all(db.conn())
-            .await?;
-        for (item_id, version_id) in states {
-            monitored.entry(item_id).or_default().push(version_id);
+    media_type: &str,
+    only: Option<&[i64]>,
+    monitored: Option<bool>,
+    without_files: bool,
+) -> Result<Vec<Tracked>> {
+    let mut find = title_version::Entity::find()
+        .select_only()
+        .column(title_version::Column::Id)
+        .column(title_version::Column::ProfileId)
+        .column(title::Column::Id)
+        .column(title::Column::Name)
+        .column(title::Column::SortName)
+        .join(JoinType::InnerJoin, title_of_version())
+        .filter(title::Column::MediaType.eq(media_type))
+        .order_by_asc(title::Column::SortKey)
+        .order_by_asc(title::Column::Id)
+        .order_by_asc(title_version::Column::Position)
+        .order_by_asc(title_version::Column::Id);
+    if let Some(monitored) = monitored {
+        find = find.filter(title_version::Column::Monitored.eq(monitored));
+    }
+    if without_files {
+        let files = Query::select()
+            .column(media_file::Column::Id)
+            .from(media_file::Entity)
+            .and_where(
+                Expr::col((media_file::Entity, media_file::Column::VersionId))
+                    .equals((title_version::Entity, title_version::Column::Id)),
+            )
+            .to_owned();
+        find = find.filter(Expr::not_exists(files));
+    }
+    let mut rows: Vec<(i64, Option<i64>, i64, String, String)> = Vec::new();
+    match only {
+        None => rows = find.into_tuple().all(db.conn()).await?,
+        Some(only) => {
+            let mut place = HashMap::new();
+            for (at, id) in only.iter().enumerate() {
+                place.entry(*id).or_insert(at);
+            }
+            let ids: Vec<i64> = place.keys().copied().collect();
+            for chunk in ids.chunks(AT_A_TIME) {
+                let of_these = find.clone().filter(title::Column::Id.is_in(chunk.iter().copied()));
+                rows.extend(of_these.into_tuple().all(db.conn()).await?);
+            }
+            rows.sort_by_key(|(_, _, title_id, ..)| place.get(title_id).copied());
         }
     }
-    let mut out: HashMap<i64, Vec<Node>> = HashMap::new();
-    for chunk in title_ids.chunks(AT_A_TIME) {
-        let mut find = item::Entity::find()
+    Ok(rows
+        .into_iter()
+        .map(|(version_id, profile_id, title_id, title, sort_name)| Tracked {
+            version_id,
+            profile_id,
+            title_id,
+            title,
+            sort_name,
+        })
+        .collect())
+}
+
+/// The items of one kind of some versions, per version in the order `get_title` lists them: those
+/// that are monitored in a version that is, or else all the others.
+pub(crate) async fn parts(
+    db: &Db,
+    version_ids: &[i64],
+    kind: &str,
+    monitored: bool,
+) -> Result<HashMap<i64, Vec<Part>>> {
+    let of_title: RelationDef = item::Entity::belongs_to(title_version::Entity)
+        .from(item::Column::TitleId)
+        .to(title_version::Column::TitleId)
+        .into();
+    let state: RelationDef = item::Entity::belongs_to(version_item::Entity)
+        .from(item::Column::Id)
+        .to(version_item::Column::ItemId)
+        .on_condition(|_, state| {
+            Expr::col((state, version_item::Column::VersionId))
+                .equals((title_version::Entity, title_version::Column::Id))
+                .into_condition()
+        })
+        .into();
+    let (how, which) = if monitored {
+        let both = Condition::all()
+            .add(title_version::Column::Monitored.eq(true))
+            .add(version_item::Column::Monitored.eq(true));
+        (JoinType::InnerJoin, both)
+    } else {
+        let not_both = Condition::any()
+            .add(title_version::Column::Monitored.eq(false))
+            .add(version_item::Column::Monitored.eq(false))
+            .add(version_item::Column::Monitored.is_null());
+        (JoinType::LeftJoin, not_both)
+    };
+    let mut out: HashMap<i64, Vec<Part>> = HashMap::new();
+    for chunk in version_ids.chunks(AT_A_TIME) {
+        let rows: Vec<(i64, i64, Option<i64>)> = item::Entity::find()
             .select_only()
+            .column(title_version::Column::Id)
             .column(item::Column::Id)
-            .column(item::Column::TitleId)
             .column(item::Column::ParentId)
-            .column(item::Column::Kind)
-            .column(item::Column::Data)
-            .filter(item::Column::TitleId.is_in(chunk.iter().copied()));
-        if let Some(kind) = kind {
-            find = find.filter(item::Column::Kind.eq(kind));
-        }
-        let rows: Vec<(i64, i64, Option<i64>, String, Value)> = find
+            .join(JoinType::InnerJoin, of_title.clone())
+            .join(how, state.clone())
+            .filter(title_version::Column::Id.is_in(chunk.iter().copied()))
+            .filter(item::Column::Kind.eq(kind))
+            .filter(which.clone())
             .order_by_asc(item::Column::ParentKey)
             .order_by_with_nulls(item::Column::Number, Order::Asc, NullOrdering::First)
             .order_by_asc(item::Column::Id)
             .into_tuple()
             .all(db.conn())
             .await?;
-        for (id, title_id, parent_id, kind, data) in rows {
-            out.entry(title_id).or_default().push(Node {
-                id,
-                parent_id,
-                kind,
-                monitored_in: monitored.remove(&id).unwrap_or_default(),
-                dates: dates(&data),
-            });
+        for (version_id, id, parent_id) in rows {
+            out.entry(version_id).or_default().push(Part { id, parent_id });
         }
     }
     Ok(out)
 }
 
-/// What the files of some titles hold, per title.
-pub(crate) async fn holdings(db: &Db, title_ids: &[i64]) -> Result<HashMap<i64, Vec<Holding>>> {
-    let mut out: HashMap<i64, Vec<Holding>> = HashMap::new();
+/// What lies below the items of some titles. `exclusive` names the kinds of which one below each
+/// parent is the monitored one, and `version_ids` the versions that is asked for.
+pub(crate) async fn below_items_of(
+    db: &Db,
+    title_ids: &[i64],
+    version_ids: &[i64],
+    exclusive: &[String],
+) -> Result<Below> {
+    let mut out = Below::default();
     for chunk in title_ids.chunks(AT_A_TIME) {
-        let rows: Vec<(i64, i64, i64, Value)> = media_file::Entity::find()
+        let rows: Vec<(i64, i64, String)> = item::Entity::find()
             .select_only()
-            .column(media_file::Column::Id)
-            .column(media_file::Column::TitleId)
-            .column(media_file::Column::VersionId)
-            .column(media_file::Column::ItemIds)
-            .filter(media_file::Column::TitleId.is_in(chunk.iter().copied()))
+            .column(item::Column::Id)
+            .column(item::Column::ParentId)
+            .column(item::Column::Kind)
+            .filter(item::Column::TitleId.is_in(chunk.iter().copied()))
+            .filter(item::Column::ParentId.is_not_null())
+            .order_by_asc(item::Column::ParentKey)
+            .order_by_with_nulls(item::Column::Number, Order::Asc, NullOrdering::First)
+            .order_by_asc(item::Column::Id)
             .into_tuple()
             .all(db.conn())
             .await?;
-        for (id, title_id, version_id, item_ids) in rows {
+        for (id, parent_id, kind) in rows {
+            out.children.entry(parent_id).or_default().push((id, exclusive.contains(&kind)));
+        }
+    }
+    if exclusive.is_empty() {
+        return Ok(out);
+    }
+    let item_of_state: RelationDef = version_item::Entity::belongs_to(item::Entity)
+        .from(version_item::Column::ItemId)
+        .to(item::Column::Id)
+        .into();
+    for chunk in version_ids.chunks(AT_A_TIME) {
+        let rows: Vec<(i64, i64)> = version_item::Entity::find()
+            .select_only()
+            .column(version_item::Column::VersionId)
+            .column(version_item::Column::ItemId)
+            .join(JoinType::InnerJoin, item_of_state.clone())
+            .filter(version_item::Column::VersionId.is_in(chunk.iter().copied()))
+            .filter(version_item::Column::Monitored.eq(true))
+            .filter(item::Column::Kind.is_in(exclusive.iter().map(String::as_str)))
+            .into_tuple()
+            .all(db.conn())
+            .await?;
+        out.monitored.extend(rows);
+    }
+    Ok(out)
+}
+
+/// The dates of some items, as `read` finds them in their data, which it is given with nothing
+/// but the dates and the running time in it.
+pub(crate) async fn item_dates(
+    db: &Db,
+    item_ids: &[i64],
+    read: fn(&Value) -> Dates,
+) -> Result<HashMap<i64, Dates>> {
+    let text = |key| text_of(db, Expr::col(item::Column::Data), key);
+    let mut out = HashMap::new();
+    for chunk in item_ids.chunks(AT_A_TIME) {
+        type Texts = (i64, Option<String>, Option<String>, Option<String>, Option<String>);
+        let rows: Vec<Texts> = item::Entity::find()
+            .select_only()
+            .column(item::Column::Id)
+            .expr_as(text("airDate"), "air_date")
+            .expr_as(text("airDateUtc"), "air_date_utc")
+            .expr_as(text("runtime"), "runtime")
+            .expr_as(text("releaseDate"), "release_date")
+            .filter(item::Column::Id.is_in(chunk.iter().copied()))
+            .into_tuple()
+            .all(db.conn())
+            .await?;
+        for (id, air_date, air_date_utc, runtime, release_date) in rows {
+            let runtime = runtime.and_then(|minutes| minutes.parse::<i64>().ok());
+            let data = json!({
+                "airDate": air_date,
+                "airDateUtc": air_date_utc,
+                "runtime": runtime,
+                "releaseDate": release_date,
+            });
+            out.insert(id, read(&data));
+        }
+    }
+    Ok(out)
+}
+
+/// What says when the title of a version comes out and when that is early enough for the version:
+/// of the data of the title its dates, and of the data of the version its minimum availability.
+pub(crate) async fn title_dates(db: &Db, version_ids: &[i64]) -> Result<HashMap<i64, (Value, Value)>> {
+    let text = |key| text_of(db, Expr::col((title::Entity, title::Column::Data)), key);
+    let minimum =
+        text_of(db, Expr::col((title_version::Entity, title_version::Column::Data)), "minimumAvailability");
+    let mut out = HashMap::new();
+    for chunk in version_ids.chunks(AT_A_TIME) {
+        type Texts = (
+            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<Texts> = title_version::Entity::find()
+            .select_only()
+            .column(title_version::Column::Id)
+            .expr_as(minimum.clone(), "minimum_availability")
+            .expr_as(text("inCinemas"), "in_cinemas")
+            .expr_as(text("digitalRelease"), "digital_release")
+            .expr_as(text("physicalRelease"), "physical_release")
+            .expr_as(text("releaseDate"), "release_date")
+            .expr_as(text("firstAired"), "first_aired")
+            .join(JoinType::InnerJoin, title_of_version())
+            .filter(title_version::Column::Id.is_in(chunk.iter().copied()))
+            .into_tuple()
+            .all(db.conn())
+            .await?;
+        for (id, minimum, in_cinemas, digital, physical, release_date, first_aired) in rows {
+            let of_title = json!({
+                "inCinemas": in_cinemas,
+                "digitalRelease": digital,
+                "physicalRelease": physical,
+                "releaseDate": release_date,
+                "firstAired": first_aired,
+            });
+            out.insert(id, (of_title, json!({ "minimumAvailability": minimum })));
+        }
+    }
+    Ok(out)
+}
+
+/// The files of some versions with their quality: the file, its version and the quality.
+pub(crate) async fn qualities(db: &Db, version_ids: &[i64]) -> Result<Vec<(i64, i64, Value)>> {
+    let mut out = Vec::new();
+    for chunk in version_ids.chunks(AT_A_TIME) {
+        let rows: Vec<(i64, i64, Value)> = media_file::Entity::find()
+            .select_only()
+            .column(media_file::Column::Id)
+            .column(media_file::Column::VersionId)
+            .column(media_file::Column::Quality)
+            .filter(media_file::Column::VersionId.is_in(chunk.iter().copied()))
+            .into_tuple()
+            .all(db.conn())
+            .await?;
+        out.extend(rows);
+    }
+    Ok(out)
+}
+
+/// What some files hold: those of the titles or of the versions `ids`, whichever the column `of`
+/// names, and by it.
+pub(crate) async fn holdings(
+    db: &Db,
+    of: media_file::Column,
+    ids: &[i64],
+) -> Result<HashMap<i64, Vec<Holding>>> {
+    let mut out: HashMap<i64, Vec<Holding>> = HashMap::new();
+    for chunk in ids.chunks(AT_A_TIME) {
+        let rows: Vec<(i64, i64, i64, Value)> = media_file::Entity::find()
+            .select_only()
+            .column(media_file::Column::Id)
+            .column(of)
+            .column(media_file::Column::VersionId)
+            .column(media_file::Column::ItemIds)
+            .filter(of.is_in(chunk.iter().copied()))
+            .into_tuple()
+            .all(db.conn())
+            .await?;
+        for (id, of, version_id, item_ids) in rows {
             let item_ids = serde_json::from_value(item_ids).unwrap_or_default();
-            out.entry(title_id).or_default().push(Holding { id, version_id, item_ids });
+            out.entry(of).or_default().push(Holding { id, version_id, item_ids });
         }
     }
     Ok(out)
@@ -158,14 +406,12 @@ pub(crate) async fn items(db: &Db, item_ids: &[i64]) -> Result<HashMap<i64, Item
 /// Whether the text a data column holds under `key` is at least `from` and below `to`. Dates
 /// are written year first, so their text sorts as they do.
 fn text_between(db: &Db, column: Expr, key: &str, from: &str, to: &str) -> Condition {
-    let text = match db.backend() {
-        Backend::Postgres => PgExpr::cast_json_field(column, key),
-        Backend::Sqlite => SqliteExpr::cast_json_field(column, key),
-    };
+    let text = json_text(db.backend(), column, key);
     Condition::all().add(text.clone().gte(from)).add(text.lt(to))
 }
 
-/// The titles of a media type with one of the dates `keys` of their own data in the range.
+/// The titles of a media type with one of the dates `keys` of their own data in the range. One
+/// with several of them in it is named several times.
 pub(crate) async fn titles_dated(
     db: &Db,
     media_type: &str,
@@ -173,20 +419,20 @@ pub(crate) async fn titles_dated(
     from: &str,
     to: &str,
 ) -> Result<Vec<i64>> {
-    if keys.is_empty() {
-        return Ok(Vec::new());
+    let mut out = Vec::new();
+    // One question for each date: SQLite uses no index for a question after any of several.
+    for key in keys {
+        let found: Vec<i64> = title::Entity::find()
+            .select_only()
+            .column(title::Column::Id)
+            .filter(title::Column::MediaType.eq(media_type))
+            .filter(text_between(db, Expr::col(title::Column::Data), key, from, to))
+            .into_tuple()
+            .all(db.conn())
+            .await?;
+        out.extend(found);
     }
-    let dated = keys.iter().fold(Condition::any(), |any, key| {
-        any.add(text_between(db, Expr::col(title::Column::Data), key, from, to))
-    });
-    Ok(title::Entity::find()
-        .select_only()
-        .column(title::Column::Id)
-        .filter(title::Column::MediaType.eq(media_type))
-        .filter(dated)
-        .into_tuple()
-        .all(db.conn())
-        .await?)
+    Ok(out)
 }
 
 /// The items of one kind of a media type with the date `key` in the range: the id of each and

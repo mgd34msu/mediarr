@@ -45,6 +45,7 @@ use crate::script::{self, Status};
 use crate::specs::{self, SpecContext};
 use crate::transfer::{self, ImportMode};
 use crate::turns::{BUSY, Turns};
+use crate::whose::KnownFolders;
 
 /// One file to import.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -271,6 +272,8 @@ struct Placing<'a> {
 pub struct Pipeline {
     core: Core,
     folders: Folders,
+    /// The folders of all versions, as the last scan read them.
+    pub(crate) known_folders: KnownFolders,
     releases: Arc<Releases>,
     handlers: RwLock<HashMap<String, Arc<dyn MediaImport>>>,
     groups: RwLock<HashMap<String, Arc<dyn GroupImport>>>,
@@ -489,6 +492,7 @@ impl Pipeline {
     pub fn new(core: Core, releases: Arc<Releases>) -> Self {
         Self {
             folders: Folders::new(core.fs().clone()),
+            known_folders: KnownFolders::default(),
             core,
             releases,
             handlers: RwLock::new(HashMap::new()),
@@ -505,6 +509,10 @@ impl Pipeline {
 
     pub fn core(&self) -> &Core {
         &self.core
+    }
+
+    pub(crate) fn folders(&self) -> &Folders {
+        &self.folders
     }
 
     pub fn releases(&self) -> &Arc<Releases> {
