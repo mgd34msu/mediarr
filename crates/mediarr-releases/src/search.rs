@@ -28,7 +28,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 use utoipa::ToSchema;
 
-use crate::criteria::{read_album, that_go_on};
+use crate::criteria::{KnownAlbum, read_album, that_go_on};
 use crate::custom_formats::{FileFormats, original_language_of};
 use crate::decision::lookups::ReleaseParsing;
 use crate::decision::{
@@ -2392,20 +2392,33 @@ fn read_again(
     if kind != ReleaseKind::Music {
         return None;
     }
-    let mut albums: Vec<&str> =
-        detail.items.iter().filter(|i| i.kind == "album").map(|i| i.name.as_str()).collect();
+    let short = |item: &Item| {
+        let kind = item.data.get("albumType").and_then(Value::as_str);
+        kind.is_some_and(|kind| ["EP", "Single"].iter().any(|short| kind.eq_ignore_ascii_case(short)))
+    };
+    let mut albums: Vec<KnownAlbum> = detail
+        .items
+        .iter()
+        .filter(|item| item.kind == "album")
+        .map(|item| KnownAlbum { name: &item.name, short: short(item) })
+        .collect();
     // The album the patterns read, when the artist has it.
     let mut read = None;
     if let Some(ParsedAlbum { artist_name, album_title, discography, .. }) = &parsed.album {
         if *discography {
             return None;
         }
-        if names.has(kind, artist_name) && albums.iter().any(|name| same_title(kind, name, album_title)) {
+        let had: Vec<KnownAlbum> = albums
+            .iter()
+            .filter(|album| same_title(kind, album.name, album_title))
+            .map(|album| KnownAlbum { name: album_title, ..*album })
+            .collect();
+        if names.has(kind, artist_name) && !had.is_empty() {
             albums = that_go_on(&albums, album_title);
             if albums.is_empty() {
                 return None;
             }
-            albums.push(album_title);
+            albums.extend(had);
             read = Some(album_title);
         }
     }

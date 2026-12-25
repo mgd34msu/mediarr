@@ -73,6 +73,28 @@ fn another_volume(word: &str) -> bool {
         || matches!(word.parse::<u8>(), Ok(2..=9) if word.len() == 1)
 }
 
+/// An album of the artist, as a release's name is compared with it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KnownAlbum<'a> {
+    pub(crate) name: &'a str,
+    /// Whether it is an EP or a single.
+    pub(crate) short: bool,
+}
+
+/// Words after an album's name that end it only when nothing else follows.
+const ALONE: &str = concat!(
+    "(?:japan|japanese|(?-i:UK|EU|INT)|import|advance|extended|complete|score|rip|log|cue|dirty",
+    "|uncensored|audiophile|itunes|tidal) ",
+);
+
+/// What the words after a name are when the release is an EP or a single. That is another release
+/// than the album of that name: `Hybrid Theory EP` is not `Hybrid Theory`. With a number before
+/// them they count discs, as `2CDS` does.
+static SHORT_RELEASE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!("(?i)^(?:{ALONE})*(?:ep|cdep|single|cds|cdm)[0-9]* "))
+        .unwrap_or_else(|e| panic!("{e}"))
+});
+
 /// What the words after an album's name are when the name is over: they say of what kind, edition,
 /// source or format the release is. Each word has a space after it.
 static ABOUT_THE_RELEASE: LazyLock<Regex> = LazyLock::new(|| {
@@ -95,17 +117,12 @@ static ABOUT_THE_RELEASE: LazyLock<Regex> = LazyLock::new(|| {
         "|soundtrack|cd|lp|sacd|vinyl|mono|stereo) |original score |box set |half speed master(?:ed)? ",
         "|(?:44|48|88|96|176) [0-9]*khz )",
     );
-    // Only when nothing else follows.
-    let alone = concat!(
-        "(?:japan|japanese|(?-i:UK|EU|INT)|import|advance|extended|complete|score|rip|log|cue|dirty",
-        "|uncensored|audiophile|itunes|tidal) ",
-    );
-    Regex::new(&format!("(?i)^(?:{alone})*(?:$|{clear}|{together})")).unwrap_or_else(|e| panic!("{e}"))
+    Regex::new(&format!("(?i)^(?:{ALONE})*(?:$|{clear}|{together})")).unwrap_or_else(|e| panic!("{e}"))
 });
 
-/// Whether an album's name is over where `rest` follows it. A name that goes on with other words
-/// is that of another album: `Night Walk` is not `Night`.
-fn is_over(rest: &str, scene: bool) -> bool {
+/// Whether the name of an album, or of an EP or a single with `short`, is over where `rest` follows
+/// it. A name that goes on with other words is that of another album: `Night Walk` is not `Night`.
+fn is_over(rest: &str, scene: bool, short: bool) -> bool {
     let (between, next) = rest.split_at(rest.find(in_word).unwrap_or(rest.len()));
     // Scene names write the spaces of a name as `_` and put `-` between its parts.
     let dash = if scene { "-" } else { " - " };
@@ -119,17 +136,17 @@ fn is_over(rest: &str, scene: bool) -> bool {
         .take_while(|word| year(word).is_none())
         .map(|word| word.replace(['\'', '\u{2019}'], "") + " ")
         .collect();
-    ABOUT_THE_RELEASE.is_match(&about)
+    if SHORT_RELEASE.is_match(&about) { short } else { ABOUT_THE_RELEASE.is_match(&about) }
 }
 
 /// The artist and album a release's name holds: `is_artist` says whether a text is a name of
-/// the artist searched for, and `albums` are the names of all the artist's albums. Of several
+/// the artist searched for, and `albums` are all the artist's albums. Of several
 /// that fit, the one that stands first is meant, and of those that start there the longest, so
 /// that a later album is not taken for the one its name starts with.
 pub(crate) fn read_album(
     title: &str,
     is_artist: impl Fn(&str) -> bool,
-    albums: &[&str],
+    albums: &[KnownAlbum],
 ) -> Option<ParsedAlbum> {
     let title = without_tags(title);
     // Where every part is one word, a scene name has no `_`.
@@ -154,14 +171,14 @@ pub(crate) fn read_album(
     let (album, start, length) = albums
         .iter()
         .filter_map(|album| {
-            let wanted: Vec<String> = compared_words(album).collect();
+            let wanted: Vec<String> = compared_words(album.name).collect();
             let start = *starts.iter().find(|s| {
                 !wanted.is_empty()
                     && rest[**s..].starts_with(&wanted)
                     && !rest.get(**s + wanted.len()).is_some_and(|word| another_volume(word))
-                    && is_over(after[**s + wanted.len() - 1], scene)
+                    && is_over(after[**s + wanted.len() - 1], scene, album.short)
             })?;
-            Some((*album, start, wanted.len()))
+            Some((album.name, start, wanted.len()))
         })
         .max_by_key(|(album, start, length)| (Reverse(*start), *length, album.len()))?;
     let release_year = rest[start + length..]
@@ -179,7 +196,7 @@ pub(crate) fn read_album(
 
 /// Those of the albums whose name is this one with more after it, as `Lover (Live From Paris)` is
 /// `Lover`.
-pub(crate) fn that_go_on<'a>(albums: &[&'a str], name: &str) -> Vec<&'a str> {
+pub(crate) fn that_go_on<'a>(albums: &[KnownAlbum<'a>], name: &str) -> Vec<KnownAlbum<'a>> {
     let short: Vec<String> = compared_words(name).collect();
     let goes_on = |album: &str| {
         let mut words = compared_words(album);
@@ -187,5 +204,5 @@ pub(crate) fn that_go_on<'a>(albums: &[&'a str], name: &str) -> Vec<&'a str> {
             && short.iter().all(|word| words.next().as_ref() == Some(word))
             && words.next().is_some()
     };
-    albums.iter().copied().filter(|album| goes_on(album)).collect()
+    albums.iter().copied().filter(|album| goes_on(album.name)).collect()
 }
