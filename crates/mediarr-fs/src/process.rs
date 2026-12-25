@@ -403,10 +403,12 @@ const ARENAS_LIMITED: &str = "MEDIARR_ARENAS_LIMITED";
 /// Makes this program keep less memory than it once used. By default glibc has up to eight
 /// arenas for each processor and keeps in each what was ever freed there. The pages of a library
 /// of tens of thousands of titles take hundreds of megabytes for a moment, on whichever thread is
-/// free, until the process holds ten gigabytes and more; with two arenas what one page has freed
-/// serves the next. The number can only be given from outside, so where nobody has set one the
-/// program starts again in its own place, with the same process id. To be called first of all,
-/// before anything is open. Does nothing with other C libraries, and when starting again fails.
+/// free, until the process holds ten gigabytes and more; with fewer arenas what one page has freed
+/// serves the next. Threads that ask at the same moment wait for each other: with two arenas the
+/// largest pages took twice as long on 22 processors, with eight about as long as without a limit.
+/// The number can only be given from outside, so where nobody has set one the program starts again
+/// in its own place, with the same process id. To be called first of all, before anything is open.
+/// Does nothing with other C libraries, and when starting again fails.
 pub fn limit_memory_arenas() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -426,8 +428,9 @@ pub fn limit_memory_arenas() {
         if let Some(name) = arguments.next() {
             command.arg0(name);
         }
+        let arenas = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8)).to_string();
         // Returns only when it could not be started; this process then goes on as it is.
-        let _ = command.args(arguments).env(ARENAS, "2").env(ARENAS_LIMITED, "true").exec();
+        let _ = command.args(arguments).env(ARENAS, arenas).env(ARENAS_LIMITED, "true").exec();
     }
 }
 
