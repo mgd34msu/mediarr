@@ -168,8 +168,9 @@ default category while it does not know the given one.
 
 A **notification** hears of the kind of media its install is for: a chat channel of Radarr's hears of
 movies. When two installs have one of the same name for the same place, such as Radarr and Sonarr for
-one channel, it becomes one that hears of both. The media types of each can be changed under
-Settings › Connect.
+one channel, it becomes one that hears of both. Two Radarrs that tell the same channel get one
+notification whatever theirs are called, so that no movie is told twice. The media types of each can
+be changed under Settings › Connect.
 
 When Prowlarr is among the installs, indexers come from Prowlarr: the copies Prowlarr synced
 into Sonarr, Radarr and Lidarr are matched with Prowlarr's instead of being imported twice.
