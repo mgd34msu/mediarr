@@ -203,7 +203,7 @@ pub async fn apply(
         step!(ctx, src, "mediaManagement", settings::configuration(ctx, src));
     }
     for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
-        step!(ctx, src, "notification", connect::notifications_of(ctx, src));
+        step!(ctx, src, "notification", connect::notifications_of(ctx, src, &all));
     }
     for src in all.iter().filter(|s| is(s, ARR)) {
         step!(ctx, src, "importList", connect::import_lists(ctx, src));
@@ -240,7 +240,7 @@ pub async fn apply(
     }
     // Seerr's come first: it knows which kind of server it signs in to.
     for src in all.iter().filter(|s| is(s, SEERR)).chain(all.iter().filter(|s| is(s, ARR))) {
-        step!(ctx, src, "mediaServer", seerr::media_servers(ctx, src));
+        step!(ctx, src, "mediaServer", seerr::media_servers(ctx, src, &all));
     }
     ctx.flush().await
 }

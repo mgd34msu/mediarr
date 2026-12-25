@@ -69,6 +69,9 @@ pub struct SourceData {
     pub instance: String,
     /// What the install says about itself.
     pub version: Option<String>,
+    /// Whether it was read from a copy of its database, which says nothing of settings that were
+    /// never changed.
+    pub from_database: bool,
     /// Records by kind, in the shape of the API's resources.
     pub lists: BTreeMap<&'static str, Vec<Value>>,
     /// Single documents by kind: naming, media management, settings.

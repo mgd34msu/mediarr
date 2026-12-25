@@ -1082,15 +1082,92 @@ pub async fn indexers_of(ctx: &mut Ctx, src: &SourceData, prowlarr: &ProwlarrSee
 /// What is remembered of the download client an indexer is pinned to.
 const PIN: &str = "indexerPin";
 
+/// What stands for the indexer in it once the install sends the releases of its indexer to any
+/// client again.
+const UNPINNED: i64 = i64::MAX;
+
+/// The download client an indexer is pinned to here, as a dry run has left it so far.
+fn pinned_to(ctx: &Ctx, indexer: i64, current: Option<&IndexerResource>) -> Option<i64> {
+    let stored = || current?.fields.iter().find(|f| f.name == DOWNLOAD_CLIENT_FIELD);
+    ctx.planned_named(PIN, &indexer.to_string())
+        .or_else(|| stored().and_then(|f| v::as_i64(&f.value)))
+        .filter(|client| *client != 0)
+}
+
+/// An indexer as it is, but for its download client: 0 is any.
+fn pinned(current: &IndexerResource, client: i64) -> IndexerInput {
+    IndexerInput {
+        name: current.name.clone(),
+        implementation: current.implementation.clone(),
+        definition: current.definition.clone(),
+        enable: current.enable,
+        redirect: current.redirect,
+        priority: current.priority,
+        app_profile_id: Some(current.app_profile_id),
+        fields: vec![FieldValue {
+            name: DOWNLOAD_CLIENT_FIELD.into(),
+            value: Value::from(client.to_string()),
+        }],
+        tags: current.tags.clone(),
+    }
+}
+
+/// Lets go of a pin the install does not have any more, when it is the one it gave: left alone,
+/// the releases of the indexer would go on waiting for a client that may not even run any more.
+async fn unpin(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    service: &Indexers,
+    existing: &[IndexerResource],
+    record: &Value,
+) -> Result<()> {
+    let Some(id) = v::source_id(record) else { return Ok(()) };
+    let Some(indexer) = ctx.mapped(src, PIN, &id) else { return Ok(()) };
+    let name = v::name_of(record);
+    let current = existing.iter().find(|r| r.id == indexer);
+    let now = pinned_to(ctx, indexer, current);
+    // The clients of this install that became the one it is pinned to, and the one it named.
+    let given = ctx.mapped_all(src, "downloadClient").into_iter().any(|(client, became)| {
+        let print = client.parse::<i64>().map(|client| print::of(&Value::from(client)));
+        now == Some(became) && print.is_ok_and(|print| !ctx.changed(src, PIN, &id, &print))
+    });
+    if given && !ctx.other_owners(src, PIN, indexer).is_empty() {
+        ctx.tally.unmapped(
+            &src.key,
+            format!("indexer: {name}"),
+            DOWNLOAD_CLIENT_FIELD,
+            None,
+            "another install pins this indexer to a download client too, so the one it has here was kept",
+        );
+    } else if given {
+        if ctx.dry_run {
+            ctx.plan_name(PIN, &indexer.to_string(), 0);
+        } else if let Some(current) = current
+            && let Err(e) = service.update(indexer, pinned(current, 0)).await
+        {
+            let area = format!("indexer: {name}");
+            ctx.tally.unmapped(&src.key, area, DOWNLOAD_CLIENT_FIELD, None, e.to_string());
+            return Ok(());
+        }
+        ctx.tally.updated(&src.key, "indexer", format!("{name} (any download client)"));
+    }
+    ctx.remember_quietly(src, PIN, &id, UNPINNED, &print::of(&Value::from(0))).await
+}
+
 /// An indexer pinned to one download client, pinned to what that client became. This comes
 /// after the download clients, which the indexers are imported before.
 pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
-    let pinned: Vec<(&Value, i64)> = src
+    let was_pinned = |r: &Value| {
+        let kept = v::source_id(r).and_then(|id| ctx.mapped(src, PIN, &id));
+        kept.is_some_and(|indexer| indexer != UNPINNED)
+    };
+    let pins: Vec<(&Value, i64)> = src
         .list("indexer")
         .iter()
-        .filter_map(|r| Some((r, v::i(r, "downloadClientId").filter(|c| *c > 0)?)))
+        .filter_map(|r| Some((r, v::i(r, "downloadClientId")?.max(0))))
+        .filter(|(r, client)| *client > 0 || was_pinned(r))
         .collect();
-    if pinned.is_empty() {
+    if pins.is_empty() {
         return Ok(());
     }
     let service = indexers(ctx)?;
@@ -1100,7 +1177,11 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         Some(present) => present.into_iter().map(|p| (p.id, p.name)).collect(),
         None => existing.iter().map(|r| (r.id, r.name.clone())).collect(),
     };
-    for (record, wanted) in pinned {
+    for (record, wanted) in pins {
+        if wanted == 0 {
+            unpin(ctx, src, &service, &existing, record).await?;
+            continue;
+        }
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
         let area = format!("indexer: {name}");
@@ -1136,15 +1217,7 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         };
         let current = existing.iter().find(|r| r.id == indexer);
-        let pinned_to = indexer.to_string();
-        let now = ctx.planned_named(PIN, &pinned_to).or_else(|| {
-            current?
-                .fields
-                .iter()
-                .find(|f| f.name == DOWNLOAD_CLIENT_FIELD)
-                .and_then(|f| v::as_i64(&f.value))
-                .filter(|c| *c > 0)
-        });
+        let now = pinned_to(ctx, indexer, current);
         if now == Some(client) {
             ctx.remember_quietly(src, PIN, &id, indexer, &print).await?;
             continue;
@@ -1162,25 +1235,11 @@ pub async fn download_clients(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             continue;
         }
         if ctx.dry_run {
-            ctx.plan_name(PIN, &pinned_to, client);
+            ctx.plan_name(PIN, &indexer.to_string(), client);
             continue;
         }
         let Some(current) = current else { continue };
-        let input = IndexerInput {
-            name: current.name.clone(),
-            implementation: current.implementation.clone(),
-            definition: current.definition.clone(),
-            enable: current.enable,
-            redirect: current.redirect,
-            priority: current.priority,
-            app_profile_id: Some(current.app_profile_id),
-            fields: vec![FieldValue {
-                name: DOWNLOAD_CLIENT_FIELD.into(),
-                value: Value::from(client.to_string()),
-            }],
-            tags: current.tags.clone(),
-        };
-        match service.update(indexer, input).await {
+        match service.update(indexer, pinned(current, client)).await {
             Ok(_) => ctx.remember_quietly(src, PIN, &id, indexer, &print).await?,
             Err(e) => ctx.tally.unmapped(
                 &src.key,

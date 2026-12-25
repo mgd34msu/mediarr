@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
-use mediarr_core::files::{MediaFile, NewMediaFile};
+use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile};
 use mediarr_core::media::library::{
-    Item, ItemChange, NewItem, NewTitle, NewVersion, TitleDetail, Version, VersionChange,
+    Item, ItemChange, NewItem, NewTitle, NewVersion, Title, TitleChange, TitleDetail, Version, VersionChange,
 };
 use mediarr_core::media_info::{MediaInfo, SCHEMA_REVISION};
 use mediarr_core::{Error, Result};
@@ -32,6 +32,7 @@ use super::basics::{real, root_folders_here, tags_for};
 use super::connect::availability;
 use super::quality::quality_id;
 use super::rank;
+use super::settings::language_code;
 use crate::ctx::{Ctx, PlannedTitle};
 use crate::model::SourceApp;
 use crate::print;
@@ -183,6 +184,71 @@ fn scheme_of(app: SourceApp) -> &'static str {
     }
 }
 
+/// The language a title was made in, by its name: the interface of an install has that and a
+/// number, a database the number alone.
+fn original_language(kind: ReleaseKind, record: &Value) -> Option<Value> {
+    let said = v::get(record, "originalLanguage")?;
+    let numbered = || {
+        let id = v::i(said, "id").or_else(|| v::as_i64(said))?;
+        Language::from_upstream_id(kind, i32::try_from(id).ok()?)
+    };
+    let language = v::s(said, "name").and_then(|name| Language::by_name(&name)).or_else(numbered)?;
+    let known = ![Language::UNKNOWN, Language::ANY, Language::ORIGINAL].contains(&language);
+    known.then(|| json!(language.name()))
+}
+
+/// The names a title has besides its own that are listed under `key`, each as `shaped` has it.
+fn other_names(record: &Value, key: &str, shaped: impl Fn(&Value) -> Option<Value>) -> Option<Value> {
+    let names: Vec<Value> = v::arr(record, key).iter().filter_map(shaped).collect();
+    (!names.is_empty()).then_some(Value::Array(names))
+}
+
+/// Another name of a movie. One that came from a release or from a person is kept as the
+/// library's own; the others are read anew with the movie's information.
+fn alternate_title(other: &Value) -> Option<Value> {
+    let from = match int_choice(v::get(other, "sourceType"), &["tmdb", "mappings", "user", "indexer"]) {
+        Some(own @ ("user" | "indexer")) => own,
+        _ => "tmdb",
+    };
+    Some(json!({ "title": v::s(other, "title")?, "country": null, "language": null, "sourceType": from }))
+}
+
+/// The name of a movie in another language.
+fn translation(other: &Value) -> Option<Value> {
+    let code = language_code(v::get(other, "language")?)?;
+    let (language, region) = match code.as_str()?.split_once('-') {
+        Some((language, region)) => (language, Some(region)),
+        None => (code.as_str()?, None),
+    };
+    Some(json!({ "language": language, "region": region, "title": v::s(other, "title")? }))
+}
+
+/// What tells a release of a title by more than its name, as far as an install knows it.
+const NAMES: &[&str] = &["originalLanguage", "originalTitle", "alternateTitles", "translations"];
+
+/// Fills in what of [`NAMES`] a title that is here lacks, when its information was never looked
+/// up here, as for one its provider does not list any more. What is looked up has them all.
+async fn complete_names(ctx: &Ctx, app: SourceApp, title: &Title, record: &Value) -> Result<()> {
+    if title.data.get("lastInfoSync").is_some_and(|at| !at.is_null()) {
+        return Ok(());
+    }
+    let mut data = title.data.clone();
+    let Some(known) = data.as_object_mut() else { return Ok(()) };
+    let told = title_data(app, record);
+    let missing: Vec<(&str, &Value)> = NAMES
+        .iter()
+        .filter(|key| known.get(**key).is_none_or(Value::is_null))
+        .filter_map(|key| Some((*key, told.get(*key)?)))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    known.extend(missing.into_iter().map(|(key, value)| (key.to_string(), value.clone())));
+    let change = TitleChange { data: Some(data), ..Default::default() };
+    ctx.core.library().update_title(title.id, change).await?;
+    Ok(())
+}
+
 fn title_data(app: SourceApp, record: &Value) -> Value {
     let mut data = Map::new();
     let mut put = |key: &str, value: Option<Value>| {
@@ -192,6 +258,10 @@ fn title_data(app: SourceApp, record: &Value) -> Value {
     };
     match app {
         SourceApp::Radarr => {
+            put("originalLanguage", original_language(ReleaseKind::Movie, record));
+            put("originalTitle", v::s(record, "originalTitle").map(Value::String));
+            put("alternateTitles", other_names(record, "alternateTitles", alternate_title));
+            put("translations", other_names(record, "translations", translation));
             put("studio", v::s(record, "studio").map(Value::String));
             put("runtime", v::i(record, "runtime").filter(|r| *r > 0).map(|r| json!(r)));
             put("certification", v::s(record, "certification").map(Value::String));
@@ -213,6 +283,9 @@ fn title_data(app: SourceApp, record: &Value) -> Value {
             );
         }
         SourceApp::Sonarr => {
+            // Its other names are for single seasons, and are read here with the scene numbering.
+            put("originalLanguage", original_language(ReleaseKind::Episode, record));
+            put("originalTitle", v::s(record, "originalTitle").map(Value::String));
             put("network", v::s(record, "network").map(Value::String));
             put(
                 "status",
@@ -232,6 +305,11 @@ fn title_data(app: SourceApp, record: &Value) -> Value {
             put("certification", v::s(record, "certification").map(Value::String));
         }
         _ => {
+            let alias = |name: &Value| {
+                let name = name.as_str().map(str::trim).filter(|name| !name.is_empty())?;
+                Some(json!({ "title": name, "language": null }))
+            };
+            put("alternateTitles", other_names(record, "aliases", alias));
             put("artistType", v::s(record, "artistType").map(Value::String));
             put("disambiguation", v::s(record, "disambiguation").map(Value::String));
             put("status", int_choice(v::get(record, "status"), &["continuing", "ended"]).map(|s| json!(s)));
@@ -947,6 +1025,18 @@ fn version_print(app: SourceApp, src: &SourceData, record: &Value, path: &str, d
     prints.join(".")
 }
 
+/// What stands for `monitored` in the fingerprint of a version whose title the install has no
+/// more. It is like nothing an install says, so a title that is there again is taken as it is there.
+const GONE: &str = "gone";
+
+/// The fingerprint `before` of a version, once its title is gone from the install.
+fn gone_print(before: Option<&str>) -> String {
+    let mut parts: Vec<&str> = before.unwrap_or_default().split('.').collect();
+    parts.resize(parts.len().max(2), "");
+    parts[1] = GONE;
+    parts.join(".")
+}
+
 /// Which parts of a version were changed at its install since `before`.
 #[derive(Debug, Clone, Copy)]
 struct Changes {
@@ -1282,6 +1372,22 @@ fn flags(kind: ReleaseKind, record: &Value) -> Option<Vec<String>> {
     )
 }
 
+/// Whether a file was released as one episode, several or a season; `None` when the install does
+/// not know. Its interface names what its database has a number for.
+fn release_type(file: &Value) -> Option<String> {
+    let known = ["unknown", "singleEpisode", "multiEpisode", "seasonPack", "multiSeasonPack"];
+    let named = int_choice(v::get(file, "releaseType"), &known)?;
+    EpisodeReleaseType::by_name(named).map(|found| found.as_str().to_string())
+}
+
+/// A file that is here already with the type of its release, when that is not known here yet but
+/// at the install: custom formats that ask for it would take the file for one that lacks them.
+fn with_release_type(here: &MediaFile, file: &Value) -> Option<NewMediaFile> {
+    let known = here.release_type.as_deref().and_then(EpisodeReleaseType::by_name);
+    let found = release_type(file).filter(|_| known.is_none())?;
+    Some(NewMediaFile { release_type: Some(found), ..MediaFiles::as_new(here) })
+}
+
 /// The quality of a file as Mediarr stores it, with its name.
 fn file_quality(kind: ReleaseKind, record: &Value) -> (Value, String) {
     let id = quality_id(record).unwrap_or(0);
@@ -1473,6 +1579,7 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
         others: ctx.of_other_instances(src, "version"),
         taken: Default::default(),
     };
+    let known = ctx.mapped_all(src, "version");
     let total = titles.len() as u64;
     for (n, record) in titles.iter().enumerate() {
         if n % PROGRESS_EVERY == 0 {
@@ -1486,6 +1593,7 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
         }
     }
     ctx.progress("importing", &src.key, "title", total, total);
+    titles_gone_there(ctx, src, &lib, known).await?;
     for (parent, count) in std::mem::take(&mut lib.detached) {
         ctx.tally.unmapped(
             &src.key,
@@ -1580,6 +1688,86 @@ fn taken_by(
         .iter()
         .filter(|v| trimmed(&v.path) == trimmed(path))
         .find_map(|v| lib.goes_before(src, v.id, own == Some(v.id)))
+}
+
+/// Stops monitoring what an install brought and has no more: its files went with it, so it would
+/// be missing here and downloaded again. The title stays, and so does what was changed here since.
+/// `known` are the versions the install had brought before this run, by its ids of the titles.
+async fn titles_gone_there(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    lib: &Library<'_>,
+    known: HashMap<String, i64>,
+) -> Result<()> {
+    // Only a list that was read whole tells what is not in it.
+    if src.problems.iter().any(|(kind, _)| kind == "title") {
+        return Ok(());
+    }
+    let listed: HashSet<String> = src.list("title").iter().filter_map(v::source_id).collect();
+    let (there, mut gone): (Vec<_>, Vec<_>) = known.into_iter().partition(|(id, _)| listed.contains(id));
+    // A title that was removed and added again is there under another id.
+    let again: HashSet<i64> = listed.iter().filter_map(|id| ctx.mapped(src, "version", id)).collect();
+    gone.retain(|(id, version)| {
+        let handled = ctx.print_before(src, "version", id).is_some_and(|p| p.split('.').nth(1) == Some(GONE));
+        !handled && !again.contains(version) && !lib.others.contains_key(version)
+    });
+    gone.sort_by_key(|(_, version)| *version);
+    // Another library under the name of this install does not say that its titles were removed.
+    if gone.len() > there.len() {
+        ctx.tally.unmapped(
+            &src.key,
+            "library",
+            "titles",
+            Some(format!("{} titles", gone.len())),
+            format!(
+                "{} does not have most of the titles any more that were imported from it, so they were left as they \
+                 are: remove or stop monitoring here what you do not want",
+                src.key
+            ),
+        );
+        return Ok(());
+    }
+    for (id, version) in gone {
+        let Some(title) = ctx.mapped(src, "title", &id) else { continue };
+        let detail = match ctx.core.library().get_title(title).await {
+            Ok(detail) => detail,
+            Err(Error::NotFound(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        let Some(version) = detail.title.versions.iter().find(|v| v.id == version) else { continue };
+        let name = &detail.title.name;
+        let before = ctx.print_before(src, "version", &id).map(str::to_string);
+        let as_brought = before.as_deref().is_some_and(|before| {
+            let is = |part: usize, now: Value| before.split('.').nth(part) == Some(print::of(&now).as_str());
+            let folder = trimmed(&version.path);
+            is(1, json!(true)) && (is(0, json!(folder)) || is(0, json!(format!("{folder}/"))))
+        });
+        if version.monitored && !as_brought && !ctx.overwrite {
+            ctx.tally.unmapped(
+                &src.key,
+                "library",
+                name.clone(),
+                None,
+                format!(
+                    "{} does not have this title any more. It was changed in Mediarr since it was imported, so it \
+                     is still monitored here: remove it or stop monitoring it when you do not want it",
+                    src.key
+                ),
+            );
+            continue;
+        }
+        if version.monitored && !ctx.dry_run {
+            let change = VersionChange { monitored: Some(false), ..Default::default() };
+            if let Err(e) = ctx.core.library().update_version(version.id, change).await {
+                ctx.tally.failed(&src.key, "title", name, e.to_string());
+                continue;
+            }
+        }
+        let now = if version.monitored { "removed there, not monitored any more" } else { "removed there" };
+        ctx.tally.updated(&src.key, "title", format!("{name} ({now})"));
+        ctx.remember_quietly(src, "version", &id, version.id, &gone_print(before.as_deref())).await?;
+    }
+    Ok(())
 }
 
 async fn title(
@@ -1952,6 +2140,7 @@ async fn title(
             }
             made = std::mem::take(&mut sorted.made);
             let detail = ctx.core.library().get_title(detail.title.id).await?;
+            complete_names(ctx, lib.app, &detail.title, record).await?;
             (detail, version)
         }
     };
@@ -2192,6 +2381,7 @@ async fn adopt_files(
     };
     let root = lib.roots.iter().find(|(root, _)| inside(root, version.folder)).map(|(root, _)| root.clone());
     let mut listed = HashSet::new();
+    let mut typed = Vec::new();
     for file in source_files {
         let Some(file_id) = v::source_id(file) else { continue };
         listed.insert(file_id.clone());
@@ -2218,6 +2408,7 @@ async fn adopt_files(
             if ctx.dry_run {
                 ctx.planned_files.insert(at);
             }
+            typed.extend(with_release_type(kept, file).map(|new| (kept.id, new)));
             continue;
         }
         // A file the install names through a link is in the folder under the install's name for it.
@@ -2244,6 +2435,7 @@ async fn adopt_files(
             if let Some(again) = present.iter().find(|f| f.relative_path == relative_path) {
                 ctx.tally.unchanged(&src.key, "mediaFile");
                 ctx.remember_quietly(src, "mediaFile", &file_id, again.id, &print).await?;
+                typed.extend(with_release_type(again, file).map(|new| (again.id, new)));
                 continue;
             }
             // One that was deleted or replaced here is not at its place any more, and stays away.
@@ -2325,9 +2517,7 @@ async fn adopt_files(
             edition: v::s(file, "edition").filter(|e| !e.is_empty()),
             scene_name: v::s(file, "sceneName").filter(|s| !s.is_empty()),
             original_path: v::s(file, "originalFilePath").filter(|s| !s.is_empty()),
-            release_type: v::s(file, "releaseType")
-                .filter(|t| EpisodeReleaseType::by_name(t).is_some())
-                .or_else(|| existing.and_then(|f| f.release_type.clone())),
+            release_type: release_type(file).or_else(|| existing.and_then(|f| f.release_type.clone())),
             indexer_flags: flags(lib.kind, file)
                 .or_else(|| existing.map(|f| f.indexer_flags.clone()))
                 .unwrap_or_default(),
@@ -2358,6 +2548,9 @@ async fn adopt_files(
             }
             Err(e) => ctx.tally.failed(&src.key, "mediaFile", &relative_path, e.to_string()),
         }
+    }
+    if !typed.is_empty() && !ctx.dry_run {
+        ctx.core.files().update_many(typed).await?;
     }
     drop_replaced(ctx, src, version, &lib.brought, &present, &listed).await
 }
