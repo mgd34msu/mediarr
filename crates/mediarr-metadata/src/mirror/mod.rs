@@ -709,6 +709,14 @@ pub(crate) struct Run<'a> {
     pub ctx: Option<&'a CommandContext>,
 }
 
+/// How the run of one copy ended.
+struct Ended {
+    /// What the update says of it; nothing when it was not due.
+    said: Option<String>,
+    /// It was stopped before its end.
+    stopped: bool,
+}
+
 impl Run<'_> {
     pub fn report(&self, phase: &str, done: u64, total: u64) {
         self.copies.report(self.source, phase, done, total);
@@ -791,9 +799,13 @@ impl Gateway {
                 break;
             }
             tokio::select! {
-                Some((source, outcome)) = runs.next() => {
+                Some((source, ended)) = runs.next() => {
                     running.remove(source);
-                    said.extend(outcome);
+                    // Paused and resumed since, it goes on at once.
+                    if ended.stopped {
+                        started.remove(source);
+                    }
+                    said.extend(ended.said);
                 }
                 () = tokio::time::sleep(LOOK_AGAIN) => {}
             }
@@ -806,14 +818,15 @@ impl Gateway {
         source: &'static str,
         asked: bool,
         ctx: Option<&CommandContext>,
-    ) -> Option<String> {
+    ) -> Ended {
         let copies = self.copies();
         let name = source_name(source);
+        let mut stopped = false;
         if source == "musicbrainz" {
             // MusicBrainz's own server does the copying; what is left is to see that it answers.
             let settings = copies.settings().musicbrainz;
-            let failure = musicbrainz::check(copies, &settings).await?;
-            return Some(format!("{name}: {failure}"));
+            let failure = musicbrainz::check(copies, &settings).await;
+            return Ended { said: failure.map(|failure| format!("{name}: {failure}")), stopped };
         }
         let outcome: Result<Option<String>> = async {
             // Without the key there is nothing to read it with, which is no failure of the copy.
@@ -869,7 +882,10 @@ impl Gateway {
                     Ok(Some(summary))
                 }
                 // Stopped before the end: it goes on from where it was at the next run.
-                Ok(None) => Ok(Some("stopped; it goes on at the next update".into())),
+                Ok(None) => {
+                    stopped = true;
+                    Ok(Some("stopped; it goes on at the next update".into()))
+                }
                 Err(error) => {
                     store.set_state("last_error", &error.to_string()).await?;
                     Err(error)
@@ -877,11 +893,12 @@ impl Gateway {
             }
         }
         .await;
-        match outcome {
+        let said = match outcome {
             Ok(Some(said)) => Some(format!("{name}: {said}")),
             Ok(None) => None,
             Err(error) => Some(format!("{name}: {error}")),
-        }
+        };
+        Ended { said, stopped }
     }
 }
 

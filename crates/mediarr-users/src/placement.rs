@@ -1216,11 +1216,12 @@ impl Users {
     }
 
     /// Follows the requests still waiting for something, for the many times a media server
-    /// sync reports.
+    /// sync reports. Ends when Mediarr does.
     pub(crate) async fn refresh_waiting(&self) -> Result<u64> {
-        self.refresh_undecided().await?;
+        let stop = || self.core().closing();
+        self.refresh_undecided(&stop).await?;
         let rows = self.requests_in(&["approved", "partiallyAvailable"]).await?;
-        Ok(self.refresh_all(rows, &|| false).await.changed)
+        Ok(self.refresh_all(rows, &stop).await.changed)
     }
 
     /// The status of a title was set or cleared by hand: its requests are looked at again at
@@ -1283,8 +1284,11 @@ impl Users {
     }
 
     /// Looks at the requests nobody has decided yet: whether all they ask for is there by now.
-    async fn refresh_undecided(&self) -> Result<()> {
+    async fn refresh_undecided(&self, stop: Stop<'_>) -> Result<()> {
         for row in self.requests_in(&["pending"]).await? {
+            if stop() {
+                break;
+            }
             if let Err(error) = self.refresh_request(row.id).await {
                 tracing::warn!(request = row.id, %error, "the availability of the request could not be read");
             }
