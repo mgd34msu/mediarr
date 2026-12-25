@@ -71,6 +71,18 @@ pub struct GrabInfo {
     pub item_ids: Vec<i64>,
 }
 
+impl GrabInfo {
+    /// What the name of the release says. One without any number that was grabbed for several
+    /// episodes was found as the season it is named after.
+    pub(crate) fn read(&self, kind: ReleaseKind) -> ParsedRelease {
+        let read = parser::parse(kind, &self.title);
+        if kind == ReleaseKind::Episode && read.episode.is_none() && self.item_ids.len() > 1 {
+            return parser::parse_season_title(&self.title).unwrap_or(read);
+        }
+        read
+    }
+}
+
 /// A file being imported.
 #[derive(Debug, Clone)]
 pub struct LocalFile {
@@ -339,7 +351,7 @@ impl LocalFile {
         let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let file_info = parser::parse(kind, &file_name);
         let folder_info = folder_name.as_deref().map(|f| parser::parse(kind, f));
-        let grab_info = grab.as_ref().filter(|g| !g.title.is_empty()).map(|g| parser::parse(kind, &g.title));
+        let grab_info = grab.as_ref().filter(|g| !g.title.is_empty()).map(|g| g.read(kind));
         Self {
             path,
             size,
@@ -383,9 +395,12 @@ impl LocalFile {
     }
 
     /// The parsed name that says most about the release: the file's when it parses as a
-    /// release, else the folder's, else the grabbed release's.
+    /// release, else the folder's, else the grabbed release's. The name of a whole season does not
+    /// say which episode a file of it is.
     pub fn best_info(&self) -> &ParsedRelease {
-        let mapped = |p: &ParsedRelease| p.movie.is_some() || p.episode.is_some() || p.album.is_some();
+        let mapped = |p: &ParsedRelease| {
+            p.movie.is_some() || p.episode.as_ref().is_some_and(|e| !e.is_season_title) || p.album.is_some()
+        };
         if mapped(&self.file_info) {
             return &self.file_info;
         }

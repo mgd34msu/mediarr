@@ -761,6 +761,14 @@ impl SearchPlanner for SeriesPlanner {
         let Some(episode) = parsed.episode.as_ref() else {
             return Some(Err("Unable to parse release".into()));
         };
+        // A year that no list has with the name of the season only says when the release came out.
+        let undated = (episode.is_season_title
+            && listed_seasons(&detail.title, &episode.series_title).is_empty())
+        .then(|| ParsedEpisode {
+            series_title: episode.series_title_info.title_without_year.clone(),
+            ..episode.clone()
+        });
+        let episode = undated.as_ref().unwrap_or(episode);
         // Without any number, only a name listed for one season tells what is in the release. The
         // specials have no title in common, and a name of the whole series or of its first season
         // leaves open how much of the series it is.
