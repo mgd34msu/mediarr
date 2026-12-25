@@ -7,8 +7,8 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::common::{
     CLEAN_TORRENT_SUFFIX, WEBSITE_POSTFIX, WEBSITE_PREFIX, contains_ignore_case, has_letter_or_digit,
-    is_password_yenc, parse_int, parse_long, re, re_list, remove_accent, remove_file_extension,
-    reverse_title, tail_from, trim_chars,
+    is_password_yenc, media_extensions, parse_int, parse_long, re, re_list, remove_accent,
+    remove_file_extension, reverse_title, tail_from, trim_chars,
 };
 use super::group::sonarr_release_group;
 use super::language::sonarr_languages;
@@ -763,6 +763,22 @@ pub(crate) fn parse_episode_title(original_title: &str) -> Option<EpisodeParse> 
 }
 
 re!(BRACKETED, CS, r"\[[^\[\]]+\]|\([^()]+\)|\{[^{}]+\}");
+re!(YEAR_IN_BRACKETS, CS, r"[\[(]((?:19|20)\d\d)[\])]");
+// What a bracket says of a release that holds one episode or a part of a season: `EP05`, `02v2`,
+// `05(49)`, `Part 1`, `1 of 3`, the number of an episode in Japanese or Chinese. All of a season,
+// as `12 of 12`, is none.
+re!(
+    PART_IN_BRACKETS,
+    I,
+    r"^.(?:(?:e|eps?|episodes?|part|pt|dis[ck])[ ._#]?\d{1,3}(?:v\d)?\b|\d{1,3}v\d\b|(?!480|540|576|720)\d{1,3}(?:[ ._]?\(\d{1,4}\))?.$|(\d{1,3}) ?(?:of|/) ?(?!\1\b)\d{1,3}\b|[bc]d\d.$|第? ?\d{1,4} ?[話话集回])"
+);
+// What a bracket says of an extra. Beside other words, as in `BD 1080p, OST`, they are what came
+// with the season.
+re!(
+    EXTRA_IN_BRACKETS,
+    I,
+    r"^.(?:(?:nc|clean|creditless|textless|(?:nc)?(?:op|ed)|openings?|endings?|pv|cm|trailers?|teasers?|previews?|menus?|ost|soundtracks?|manga|novels?)\d{0,2}(?:[ ._+&,/-]+|(?=.$)))+.$"
+);
 // Extras and films that go by the name of a season, and packs that hold a part of one.
 re!(
     NOT_A_WHOLE_SEASON,
@@ -770,22 +786,34 @@ re!(
     r"\b(?:specials?|ovas?|oads?|ovd|ncop|nced|movies?|films?|gekijouban)\b|\bvol(?:ume)?s?(?:\b|[ ._]?\d)|\b\d{1,3} ?[-~] ?\d{1,3}\b"
 );
 
-/// Sonarr's `ParseSeasonTitle`: what is left of the title without everything in brackets.
+/// Sonarr's `ParseSeasonTitle`: what is left of the title without everything in brackets. A year
+/// in brackets stays in the name, by which the anime-lists tell the later part of a season from
+/// the first, as in `Stardust Crusaders (2015)`. It is no year of the series, and the name without
+/// it is given too.
 pub(crate) fn parse_season_title(title: &str) -> Option<ParsedEpisode> {
     let release_title = remove_file_extension(ReleaseKind::Episode, title);
-    if NOT_A_WHOLE_SEASON.is_match(&release_title) {
+    let is_video =
+        media_extensions(ReleaseKind::Episode).iter().any(|(e, _)| title.to_lowercase().ends_with(e));
+    let brackets = BRACKETED.captures_all(&release_title);
+    let mut brackets = brackets.iter().map(|bracket| bracket.whole().text);
+    if is_video
+        || NOT_A_WHOLE_SEASON.is_match(&release_title)
+        || brackets.any(|text| PART_IN_BRACKETS.is_match(text) || EXTRA_IN_BRACKETS.is_match(text))
+    {
         return None;
     }
-    let series_title = DUPLICATE_SPACES.replace(&BRACKETED.replace(&release_title, " "), " ");
-    let series_title = series_title.trim().to_string();
+    let bare = |title: &str| DUPLICATE_SPACES.replace(&BRACKETED.replace(title, " "), " ").trim().to_string();
+    let undated = bare(&release_title);
     // A bracket that is left means that the title was not told apart from the rest.
-    if series_title.is_empty() || series_title.contains(['[', ']', '(', ')', '{', '}']) {
+    if undated.is_empty() || undated.contains(['[', ']', '(', ')', '{', '}']) {
         return None;
     }
+    let series_title = bare(&YEAR_IN_BRACKETS.replace(&release_title, " $1 "));
     Some(ParsedEpisode {
         series_title_info: SeriesTitleInfo {
             title: series_title.clone(),
-            title_without_year: series_title.clone(),
+            all_titles: if undated == series_title { Vec::new() } else { vec![undated.clone()] },
+            title_without_year: undated,
             ..Default::default()
         },
         series_title,
