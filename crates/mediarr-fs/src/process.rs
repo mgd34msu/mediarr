@@ -415,6 +415,12 @@ pub fn limit_memory_arenas() {
             return;
         }
         let Ok(program) = std::env::current_exe() else { return };
+        // Started through the loader of the C library (`ld-linux-x86-64.so.2 ./mediarr`), the running
+        // program is the loader, which would take the options for its own.
+        let name = program.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with("ld-") || name.starts_with("ld.") {
+            return;
+        }
         let mut arguments = std::env::args_os();
         let mut command = std::process::Command::new(program);
         if let Some(name) = arguments.next() {
