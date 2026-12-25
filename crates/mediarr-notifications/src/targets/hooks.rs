@@ -64,6 +64,14 @@ fn text_of(data: &Value, key: &str) -> String {
     data.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
+/// When an episode airs. Of many series only the day is known, which then counts from midnight, as
+/// upstream has it.
+fn air_moment(item: &ItemInfo) -> Option<String> {
+    let known = item.data["airDateUtc"].as_str().filter(|moment| !moment.is_empty());
+    let day = || item.date.as_deref().and_then(|date| date.get(..10));
+    known.map(str::to_string).or_else(|| Some(format!("{}T00:00:00Z", day()?)))
+}
+
 /// An album the items of an announcement are, or are on.
 #[derive(Debug, Default)]
 struct Album {
@@ -294,7 +302,7 @@ impl Env {
         self.put(&format!("{group}_{}Number", names.parent_env), &parent);
         self.put(&key("Numbers"), &joined(&|i| i.number.map(|n| n.to_string()).unwrap_or_default()));
         self.put(&key("AirDates"), &joined(&|i| i.date.clone().unwrap_or_default()));
-        self.put(&key("AirDatesUtc"), &joined(&|i| text_of(&i.data, "airDateUtc")));
+        self.put(&key("AirDatesUtc"), &joined(&|i| air_moment(i).unwrap_or_default()));
         self.put(&key("Titles"), &joined_by(items, "|", |i| i.name.clone()));
         self.put(&key("Overviews"), &joined_by(items, "|", |i| text_of(&i.data, "overview")));
         self.put(&format!("{group}_FinaleTypes"), &joined_by(items, "|", |i| text_of(&i.data, "finaleType")));
@@ -794,7 +802,7 @@ fn item_list(title: &TitleInfo, items: &[ItemInfo]) -> Value {
                 "title": i.name,
                 "overview": text_of(&i.data, "overview"),
                 "airDate": i.date,
-                "airDateUtc": i.data["airDateUtc"],
+                "airDateUtc": air_moment(i),
                 "finaleType": i.data["finaleType"],
                 "tvdbId": i.data["tvdbId"].as_i64().unwrap_or(0),
                 "seriesId": title.id,

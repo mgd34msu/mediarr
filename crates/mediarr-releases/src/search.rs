@@ -732,8 +732,10 @@ impl ReleaseSearch {
         let source = DecisionSource::InteractiveSearch;
         let detail = self.core.library().get_title(request.title_id).await?;
         let version = pick_version(&detail, request.version_id)?;
-        let Searched { mut decided, .. } = self.search(request, &detail, &[version], source, true).await?;
-        let Some((ctx, decisions)) = decided.pop() else { return Ok(Vec::new()) };
+        let searched = self.search(request, &detail, &[version], source, true, &|| false).await?;
+        let Some((ctx, decisions)) = searched.and_then(|mut s| s.decided.pop()) else {
+            return Ok(Vec::new());
+        };
         let indexers = self.indexers()?;
         let now = Utc::now();
         let mut out = Vec::with_capacity(decisions.len());
@@ -786,14 +788,27 @@ impl ReleaseSearch {
         request: &SearchRequest,
         source: DecisionSource,
     ) -> Result<AutomaticSearchResult> {
+        Ok(self.automatic_until(request, source, &|| false).await?.unwrap_or_default())
+    }
+
+    /// As [`Self::automatic`], for a command that can be cancelled: `stop` is asked before each
+    /// request to the indexers, of which a long season takes dozens. Gives `None` when it said
+    /// yes; nothing was grabbed then, as what was found so far is not the whole choice.
+    pub async fn automatic_until(
+        &self,
+        request: &SearchRequest,
+        source: DecisionSource,
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<AutomaticSearchResult>> {
         let detail = self.core.library().get_title(request.title_id).await?;
         let versions = versions_to_grab(&detail, request)?;
-        let Searched { decided, found } = self.search(request, &detail, &versions, source, false).await?;
+        let searched = self.search(request, &detail, &versions, source, false, stop).await?;
+        let Some(Searched { decided, found }) = searched else { return Ok(None) };
         let mut result = AutomaticSearchResult { found, ..Default::default() };
         for (ctx, decisions) in decided {
             self.grab_best(&ctx, &decisions, source, &mut result).await?;
         }
-        Ok(result)
+        Ok(Some(result))
     }
 
     /// Grabs the best approved release of each part of what the decisions are about, once,
@@ -1382,7 +1397,7 @@ impl ReleaseSearch {
 
     /// Searches the indexers once for all of the versions and decides for each on its own. Fails
     /// when no indexer that was to answer did: finding nothing would say that there are no
-    /// releases.
+    /// releases. Gives `None` once `stop`, asked before each request and after the last, says yes.
     async fn search(
         &self,
         request: &SearchRequest,
@@ -1390,7 +1405,8 @@ impl ReleaseSearch {
         versions: &[&Version],
         source: DecisionSource,
         interactive: bool,
-    ) -> Result<Searched> {
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Option<Searched>> {
         let media_type = detail.title.media_type.clone();
         let kind = self.releases.kind_of(&media_type)?;
         for id in &request.item_ids {
@@ -1456,6 +1472,9 @@ impl ReleaseSearch {
         let mut answered = false;
         let mut failures: BTreeSet<String> = BTreeSet::new();
         for query in queries {
+            if stop() {
+                return Ok(None);
+            }
             let results = indexers.search_for(&usage, query, mode, "releases").await?;
             for outcome in &results.indexers {
                 match outcome.error.as_ref().or(outcome.skipped.as_ref()) {
@@ -1479,6 +1498,9 @@ impl ReleaseSearch {
                     releases.push(resource);
                 }
             }
+        }
+        if stop() {
+            return Ok(None);
         }
         let found = releases.len();
         if !answered && found == 0 && !failures.is_empty() {
@@ -1515,7 +1537,7 @@ impl ReleaseSearch {
             decisions.extend(unmapped);
             decided.push((ctx, decisions));
         }
-        Ok(Searched { decided, found })
+        Ok(Some(Searched { decided, found }))
     }
 
     /// Everything the engine reads about the title.

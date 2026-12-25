@@ -17,7 +17,7 @@ import { Icon } from "@/ui/Icon";
 import { MetadataProfileSelect } from "../AddToLibrary";
 import { Artwork } from "../../components/Artwork";
 import { ReleaseSearch } from "../ReleaseSearch";
-import { metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
+import { defaultMetadataProfile, metadataProfilesQuery } from "../settings/profiles/MetadataProfiles";
 import { t, tn } from "@/lib/i18n";
 
 const card = "rounded-xl border border-line bg-surface";
@@ -233,8 +233,8 @@ function MetadataProfileDialog({ title, onClose }: { title: TitleDetail; onClose
   const [picked, setPicked] = useState<number | null>(null);
   const data = title.data as { metadataProfileId?: unknown } | null;
   const current = typeof data?.metadataProfileId === "number" ? data.metadataProfileId : null;
-  // An artist without a profile, or whose profile is gone, is held to the one shown first.
-  const chosen = picked ?? (profiles.data?.some((profile) => profile.id === current) ? current : (profiles.data?.[0]?.id ?? null));
+  // An artist without a profile, or whose profile is gone, is held to the default one.
+  const chosen = picked ?? (profiles.data?.some((profile) => profile.id === current) ? current : (defaultMetadataProfile(profiles.data ?? [])?.id ?? null));
   const save = useAction(
     async () => {
       await apiPut("/artist/editor", { titleIds: [title.id], metadataProfileId: chosen });

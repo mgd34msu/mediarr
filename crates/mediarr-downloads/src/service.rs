@@ -435,7 +435,8 @@ impl Downloads {
     }
 
     /// Tests settings against the client, without storing them. With `id`, the client being
-    /// changed: its stored secrets stand in for those sent as `********`.
+    /// changed: its stored secrets stand in for those sent as `********`. When the settings are
+    /// the stored ones and the test passes, the client is not left alone any longer.
     pub async fn test_client(
         &self,
         input: DownloadClientInput,
@@ -459,7 +460,32 @@ impl Downloads {
         };
         let failures = client.test().await;
         let ok = failures.iter().all(|f| f.warning);
+        // A failed test is not counted against the client: whoever repairs one tries often, and
+        // the queue asks it every minute and counts what goes wrong then.
+        if ok
+            && let Some(stored) = &stored
+            && fields::complete(&(kind.fields)(&self.inner.scopes), &stored.row.settings, None)
+                .is_ok_and(|saved| saved == checked.settings)
+        {
+            self.end_back_off(stored.row.id).await;
+        }
         Ok(DownloadClientTest { ok, failures })
+    }
+
+    /// Has a client that was left alone because of failures asked again from now on.
+    async fn end_back_off(&self, id: i64) {
+        match self.inner.store.clear_status(id).await {
+            Ok(true) => {
+                self.forget_probe();
+                if let Ok(view) = self.client(id).await {
+                    self.inner.events.publish("downloadClient", Action::Updated, Some(id), &view);
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, client = id, "the failures of a download client could not be cleared")
+            }
+        }
     }
 
     /// Asks a client, with settings that need not be stored yet, for what its form offers to
@@ -594,6 +620,7 @@ impl Downloads {
     }
 
     pub(crate) async fn record_success(&self, id: i64) {
+        self.heard_from(id, true);
         match self.inner.store.record_success(id).await {
             Ok(true) => {
                 if let Ok(view) = self.client(id).await {
@@ -611,6 +638,7 @@ impl Downloads {
         if !error.is_client_failure() {
             return;
         }
+        self.heard_from(id, false);
         if let Err(problem) =
             self.inner.store.record_failure(id, &error.to_string(), self.inner.started_at).await
         {

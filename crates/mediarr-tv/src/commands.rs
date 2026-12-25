@@ -458,8 +458,10 @@ impl CommandHandler for SeriesSearch {
                         item_ids: vec![season.id],
                         protocol: None,
                     };
-                    match search.automatic(&request, source(ctx)).await {
-                        Ok(result) => grabbed += result.grabbed.len(),
+                    match search.automatic_until(&request, source(ctx), &|| ctx.is_cancelled()).await {
+                        Ok(Some(result)) => grabbed += result.grabbed.len(),
+                        // Cancelled, so this series is not counted as searched for.
+                        Ok(None) => {}
                         Err(error) => failure = Some(error),
                     }
                 }
@@ -507,22 +509,25 @@ impl CommandHandler for SeasonSearch {
             .find(|s| s.number == Some(number))
             .ok_or_else(|| format!("{} has no season {number}", detail.title.name))?;
         let search = search(&self.0)?;
+        let name = &detail.title.name;
         let mut grabbed = 0;
         for version in detail.title.versions.iter().filter(|v| v.monitored || ctx.trigger == Trigger::Manual)
         {
-            if ctx.is_cancelled() {
-                break;
-            }
             let request = SearchRequest {
                 title_id: id,
                 version_id: Some(version.id),
                 item_ids: vec![season.id],
                 protocol: None,
             };
-            grabbed +=
-                search.automatic(&request, source(ctx)).await.map_err(|e| e.to_string())?.grabbed.len();
+            let found = search.automatic_until(&request, source(ctx), &|| ctx.is_cancelled()).await;
+            let Some(result) = found.map_err(|e| e.to_string())? else {
+                return Ok(Some(format!(
+                    "Stopped while searching for season {number} of {name}, grabbed {grabbed}"
+                )));
+            };
+            grabbed += result.grabbed.len();
         }
-        Ok(Some(format!("Searched for season {number} of {}, grabbed {grabbed}", detail.title.name)))
+        Ok(Some(format!("Searched for season {number} of {name}, grabbed {grabbed}")))
     }
 }
 
@@ -560,7 +565,7 @@ impl CommandHandler for EpisodeSearch {
         }
         let mut grabbed = 0;
         let mut searched = 0;
-        for (title_id, items) in by_title {
+        'titles: for (title_id, items) in by_title {
             let detail = match self.0.library().get_title(title_id).await {
                 Ok(detail) => detail,
                 Err(error) => {
@@ -572,7 +577,7 @@ impl CommandHandler for EpisodeSearch {
             // Upstream searches each episode on its own.
             for item in items {
                 if ctx.is_cancelled() {
-                    break;
+                    break 'titles;
                 }
                 progress(ctx, "Searching for episodes", searched, wanted.len(), 10).await;
                 searched += 1;
@@ -598,8 +603,9 @@ impl CommandHandler for EpisodeSearch {
                         item_ids: vec![item],
                         protocol: None,
                     };
-                    match search.automatic(&request, source(ctx)).await {
-                        Ok(result) => grabbed += result.grabbed.len(),
+                    match search.automatic_until(&request, source(ctx), &|| ctx.is_cancelled()).await {
+                        Ok(Some(result)) => grabbed += result.grabbed.len(),
+                        Ok(None) => break 'titles,
                         Err(error) => failure = Some(error),
                     }
                 }

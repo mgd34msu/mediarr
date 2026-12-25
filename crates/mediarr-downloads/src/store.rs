@@ -3,7 +3,8 @@
 //! A client that keeps failing is left alone for a while, longer each time, as upstream does
 //! (`ProviderStatusServiceBase`, `DownloadClientStatusService`): after a first failure it
 //! is still used, from the next it is skipped for one minute, then five, fifteen, thirty and
-//! at most sixty. A success takes it one step back.
+//! at most sixty. A success takes it one step back; a passed test of its settings, and saving
+//! them, end it.
 
 use chrono::{DateTime, Duration, Utc};
 use mediarr_core::tags::replace_links;
@@ -424,6 +425,8 @@ impl Store {
                     active.settings = Set(checked.settings);
                     active.updated_at = Set(now);
                     active.update(&*txn).await?;
+                    // Whoever saves it has seen to it: it is asked again at once.
+                    client_status::Entity::delete_by_id(id).exec(&*txn).await?;
                     replace_links(&txn, TAG_KIND, id, &input.tags).await?;
                     Ok::<_, Error>(())
                 }
@@ -499,6 +502,11 @@ impl Store {
                 }
             })
             .await
+    }
+
+    /// Forgets how the client has been failing; whether there was anything to forget.
+    pub async fn clear_status(&self, id: i64) -> Result<bool> {
+        Ok(client_status::Entity::delete_by_id(id).exec(self.db.conn()).await?.rows_affected > 0)
     }
 
     /// Records that the client answered: one step back from being left alone.

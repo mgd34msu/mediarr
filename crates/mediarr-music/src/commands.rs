@@ -505,6 +505,9 @@ impl CommandHandler for ArtistSearch {
             }
             report(ctx, "Searching for artists", index, wanted.len(), 10).await;
             let searched = self.search_for(ctx, &search, id, &mut grabbed).await;
+            if ctx.is_cancelled() {
+                break;
+            }
             tally.count("searching for an artist", id, searched);
         }
         tally.of_searches("artists", grabbed)
@@ -541,8 +544,9 @@ impl ArtistSearch {
                 item_ids: albums,
                 protocol: None,
             };
-            match search.automatic(&request, source(ctx)).await {
-                Ok(result) => *grabbed += result.grabbed.len(),
+            match search.automatic_until(&request, source(ctx), &|| ctx.is_cancelled()).await {
+                Ok(Some(result)) => *grabbed += result.grabbed.len(),
+                Ok(None) => break,
                 Err(error) => failed = failed.or(Some(error)),
             }
         }
@@ -599,8 +603,11 @@ impl CommandHandler for AlbumSearch {
                 // once for all of them.
                 let request =
                     SearchRequest { title_id, version_id: None, item_ids: vec![item], protocol: None };
-                let found = search.automatic(&request, source(ctx)).await;
-                grabbed += found.as_ref().map_or(0, |result| result.grabbed.len());
+                let found = search.automatic_until(&request, source(ctx), &|| ctx.is_cancelled()).await;
+                if matches!(found, Ok(None)) {
+                    break 'titles;
+                }
+                grabbed += found.as_ref().ok().and_then(Option::as_ref).map_or(0, |r| r.grabbed.len());
                 tally.count("searching for an album", item, found);
             }
         }

@@ -434,7 +434,7 @@ impl CommandHandler for MoviesSearch {
         let mut grabbed = 0;
         let mut tally = Tally::default();
         let movie_ids = movie_ids(&body);
-        for (index, id) in movie_ids.iter().enumerate() {
+        'movies: for (index, id) in movie_ids.iter().enumerate() {
             if ctx.is_cancelled() {
                 break;
             }
@@ -461,8 +461,9 @@ impl CommandHandler for MoviesSearch {
                     item_ids: Vec::new(),
                     protocol: None,
                 };
-                match search.automatic(&request, source).await {
-                    Ok(result) => grabbed += result.grabbed.len(),
+                match search.automatic_until(&request, source, &|| ctx.is_cancelled()).await {
+                    Ok(Some(result)) => grabbed += result.grabbed.len(),
+                    Ok(None) => break 'movies,
                     Err(error) => failure = Some(error),
                 }
             }

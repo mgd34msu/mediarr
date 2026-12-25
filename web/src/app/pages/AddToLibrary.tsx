@@ -11,7 +11,7 @@ import { Button } from "@/ui/Button";
 import { Dialog } from "@/ui/Dialog";
 import { SelectField, Switch, TextField } from "@/ui/form";
 import { qualityProfilesQuery } from "./settings/profiles/common";
-import { metadataProfilesQuery } from "./settings/profiles/MetadataProfiles";
+import { defaultMetadataProfile, metadataProfilesQuery } from "./settings/profiles/MetadataProfiles";
 import { t } from "@/lib/i18n";
 
 /** A setting a media type gives each version, as a form control. */
@@ -57,7 +57,7 @@ export function defaultsOf(fields: SettingField[]): Record<string, unknown> {
 export function MetadataProfileSelect({ help, value, onChange }: { help?: string; value: unknown; onChange: (value: number) => void }) {
   const profiles = useQuery(metadataProfilesQuery());
   const list = profiles.data ?? [];
-  const chosen = typeof value === "number" && list.some((profile) => profile.id === value) ? value : (list[0]?.id ?? 0);
+  const chosen = typeof value === "number" && list.some((profile) => profile.id === value) ? value : (defaultMetadataProfile(list)?.id ?? 0);
   return (
     <SelectField label={t("Metadata profile")} help={help} value={String(chosen)} onChange={(event) => onChange(Number(event.target.value))}>
       {list.map((profile) => (

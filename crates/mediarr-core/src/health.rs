@@ -53,6 +53,9 @@ pub trait HealthCheck: Send + Sync + 'static {
 
     /// What is wrong right now; empty when all is well.
     async fn check(&self) -> Vec<HealthIssue>;
+
+    /// Drops what it keeps from earlier rounds, so that the next one looks at everything anew.
+    fn forget(&self) {}
 }
 
 /// How long a check may take unless the service was built with another limit. A check that
@@ -174,8 +177,11 @@ impl Health {
         changed
     }
 
-    /// Runs every check and returns all issues.
+    /// Runs every check, none of them on what it kept from before, and returns all issues.
     pub async fn run_all(&self) -> Vec<HealthIssue> {
+        for check in self.checks() {
+            check.forget();
+        }
         self.run_where(|_| true).await;
         self.issues()
     }

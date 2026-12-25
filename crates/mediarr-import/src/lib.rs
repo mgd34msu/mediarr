@@ -239,7 +239,13 @@ impl mediarr_core::commands::CommandHandler for TitleSearch {
                 item_ids: item_ids.clone(),
                 protocol: None,
             };
-            let result = search.automatic(&request, source).await.map_err(|e| e.to_string())?;
+            let found = search.automatic_until(&request, source, &|| ctx.is_cancelled()).await;
+            let Some(result) = found.map_err(|e| e.to_string())? else {
+                return Ok(Some(format!(
+                    "Stopped while searching for {}, grabbed {grabbed}",
+                    detail.title.name
+                )));
+            };
             grabbed += result.grabbed.len();
         }
         Ok(Some(format!("Searched for {}, grabbed {grabbed}", detail.title.name)))
