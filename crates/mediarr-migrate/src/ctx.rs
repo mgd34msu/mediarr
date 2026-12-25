@@ -9,6 +9,10 @@
 //! that would be made gets a stand-in id below zero, so that what refers to it (a version to
 //! its profile, a title to its tags) is judged as it would be in a real run. What it would have
 //! stored is kept here as well, so that the next install finds it as it would in the database.
+//!
+//! Two installs can have become one record. What their records say now is noted before the
+//! first step ([`Ctx::say`]), so that a change of one of them is written to what they share only
+//! when the others say the same.
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -74,6 +78,29 @@ pub enum Since {
     Removed,
 }
 
+/// What stands in a stored fingerprint between what the source said of the record and what was
+/// left out of it here. It is a word, as a fingerprint can hold any single sign.
+const LACKS: &str = "|lacks:";
+
+/// The fingerprint of a record that came over without something another record would have been
+/// needed for: `what` tells the step what that was. The record counts as unchanged all the
+/// same, and a later run that has the other record gives it what it lacks.
+pub fn lacking(print: &str, what: impl std::fmt::Display) -> String {
+    format!("{print}{LACKS}{what}")
+}
+
+/// What the source said of a record, of a stored fingerprint.
+fn said_in(print: &str) -> &str {
+    print.split_once(LACKS).map_or(print, |(said, _)| said)
+}
+
+/// Whether `label` is a copy of `name`, made beside another record of that name for the install
+/// `key`.
+pub fn is_copy(label: &str, name: &str, key: &str) -> bool {
+    let start = format!("{name} ({key}").to_lowercase();
+    label.to_lowercase().strip_prefix(&start).is_some_and(|rest| rest == ")" || rest.starts_with(' '))
+}
+
 /// How many remembered records are written together.
 const FLUSH_AT: usize = 500;
 
@@ -98,6 +125,19 @@ pub struct Ctx {
     pub tally: Tally,
     maps: HashMap<MapKey, Kept>,
     pending: Vec<(MapKey, Kept)>,
+    /// What the records of the installs of this run say, by record; see [`Ctx::say`].
+    says: HashMap<MapKey, String>,
+    /// The sorts of records of which `says` holds all an install has: its application and
+    /// instance, and the kind.
+    said_of: HashSet<(String, String, String)>,
+    /// The noted source records that became another record in this run than before, or one at
+    /// all.
+    came_now: HashSet<MapKey>,
+    /// What quality profiles were until this run, which are parted now from those of other
+    /// installs.
+    pub parted: HashMap<MapKey, i64>,
+    /// What records that were removed here were found again as, by kind and former id.
+    made_again: HashMap<(String, i64), i64>,
     /// The labels of the tags that stay removed here, for the records that turn out to need one.
     pub removed_tags: HashMap<MapKey, String>,
     /// The titles that stay removed here, and with them what the installs have of them, each
@@ -141,6 +181,11 @@ impl Ctx {
             tally: Tally::default(),
             maps,
             pending: Vec::new(),
+            says: Default::default(),
+            said_of: Default::default(),
+            came_now: Default::default(),
+            parted: Default::default(),
+            made_again: Default::default(),
             removed_tags: Default::default(),
             removed_titles: Default::default(),
             next_placeholder: -1,
@@ -172,20 +217,46 @@ impl Ctx {
     /// imported. Nothing when the run is to import such records again.
     pub fn same(&self, src: &SourceData, kind: &str, source_id: &str, print: &str) -> Option<i64> {
         let kept = self.maps.get(&Self::key(src, kind, source_id)).filter(|_| !self.overwrite)?;
-        (kept.print.as_deref() == Some(print)).then_some(kept.target)
+        (kept.print.as_deref().map(said_in) == Some(print)).then_some(kept.target)
     }
 
     /// The fingerprint a source record had when it was imported. Nothing when the run is to
     /// import such records again.
     pub fn print_before(&self, src: &SourceData, kind: &str, source_id: &str) -> Option<&str> {
         let kept = self.maps.get(&Self::key(src, kind, source_id)).filter(|_| !self.overwrite)?;
-        kept.print.as_deref()
+        kept.print.as_deref().map(said_in)
+    }
+
+    /// What a source record came over without, as [`lacking`] noted it. Nothing when the run is
+    /// to import such records again.
+    pub fn lacks(&self, src: &SourceData, kind: &str, source_id: &str) -> Option<&str> {
+        let kept = self.maps.get(&Self::key(src, kind, source_id)).filter(|_| !self.overwrite)?;
+        kept.print.as_deref()?.split_once(LACKS).map(|(_, what)| what)
+    }
+
+    /// Whether a source record was imported by a version of Mediarr that did not note what the
+    /// source said of it. No, when the run is to import such records again anyway.
+    pub fn unnoted(&self, src: &SourceData, kind: &str, source_id: &str) -> bool {
+        let kept = self.maps.get(&Self::key(src, kind, source_id));
+        !self.overwrite && kept.is_some_and(|kept| kept.print.is_none())
+    }
+
+    /// Whether an install was last imported by a version of Mediarr that noted of no record what
+    /// the install said, so that this run cannot tell what was changed there since. Every install
+    /// has records of one of the kinds asked for, and each of those is noted with it now.
+    pub fn never_noted(&self, src: &SourceData) -> bool {
+        const NOTED: [&str; 4] = ["version", "indexer", "subtitleProfile", "user"];
+        let app = src.app.map(|a| a.as_str()).unwrap_or_default();
+        let of_it = || self.maps.iter().filter(|(k, _)| k.app == app && k.instance == src.instance);
+        !self.overwrite
+            && of_it().all(|(_, kept)| kept.print.is_none())
+            && of_it().any(|(key, _)| NOTED.contains(&key.kind.as_str()))
     }
 
     /// Whether the source says something else of a record than when it was imported.
     pub fn changed(&self, src: &SourceData, kind: &str, source_id: &str, print: &str) -> bool {
         let kept = self.maps.get(&Self::key(src, kind, source_id));
-        kept.and_then(|kept| kept.print.as_deref()).is_some_and(|before| before != print)
+        kept.and_then(|kept| kept.print.as_deref()).is_some_and(|before| said_in(before) != said_in(print))
     }
 
     /// What a record is to this run, counted unless it is taken in. `here` tells whether what
@@ -215,7 +286,9 @@ impl Ctx {
     }
 
     /// [`Ctx::since`] for records others refer to, with the ids and names of those that are here.
-    /// One that was removed and made again under its name is here, under another id.
+    /// One that was removed and made again under its name, or under that of its copy, is here
+    /// under another id. A record of that name which another record of a source became, and
+    /// which says something else, is not it.
     pub fn since_named(
         &mut self,
         src: &SourceData,
@@ -226,13 +299,83 @@ impl Ctx {
         here: &[(i64, &str)],
     ) -> Since {
         let gone = self.same(src, kind, source_id, print).filter(|t| !here.iter().any(|(id, _)| id == t));
-        let again = here.iter().find(|(_, label)| label.eq_ignore_ascii_case(name));
-        if let Some((again, _)) = again.filter(|_| gone.is_some()) {
-            self.tally.unchanged(&src.key, kind);
-            self.hold(Self::key(src, kind, source_id), Kept { target: *again, print: Some(print.into()) });
-            return Since::Same(*again);
+        if let Some(gone) = gone {
+            let key = Self::key(src, kind, source_id);
+            let copies = here.iter().filter(|(_, label)| is_copy(label, name, &src.key));
+            let named = here.iter().filter(|(_, label)| label.eq_ignore_ascii_case(name));
+            let again =
+                copies.chain(named).map(|(id, _)| *id).find(|id| self.is_again(&key, gone, *id, print));
+            if let Some(again) = again {
+                self.tally.unchanged(&src.key, kind);
+                self.made_again.insert((kind.to_string(), gone), again);
+                let print = self.maps.get(&key).and_then(|kept| kept.print.clone());
+                self.hold(key, Kept { target: again, print });
+                return Since::Same(again);
+            }
         }
         self.since(src, kind, source_id, name, print, |t| here.iter().any(|(id, _)| *id == t))
+    }
+
+    /// Whether the record `here`, which has the name of a source record, is what that one's
+    /// `gone` was made again as: no other source record became it, or only such as say the same
+    /// or were `gone` too. A tag is nothing but its name. A fingerprint can hold ids of an
+    /// install, so it decides only where nothing better was noted of both.
+    fn is_again(&self, key: &MapKey, gone: i64, here: i64, print: &str) -> bool {
+        let mut others =
+            self.maps.iter().filter(|(k, kept)| kept.target == here && k.kind == key.kind && *k != key);
+        key.kind == "tag"
+            || self.made_again.get(&(key.kind.clone(), gone)) == Some(&here)
+            || others.all(|(other, kept)| match (self.says.get(key), self.says.get(other)) {
+                (None, _) => kept.print.as_deref().map(said_in) == Some(print),
+                (mine, theirs) => mine == theirs,
+            })
+    }
+
+    /// Notes what a record of a kind says at its install in this run: `text` is the same for two
+    /// records that do the same, whatever ids their installs gave them. All records of the kind
+    /// have to be noted, as one that is missing counts as deleted at its install.
+    pub fn say(&mut self, src: &SourceData, kind: &str, source_id: &str, text: String) {
+        let key = Self::key(src, kind, source_id);
+        self.said_of.insert((key.app.clone(), key.instance.clone(), key.kind.clone()));
+        self.says.insert(key, text);
+    }
+
+    /// What [`Ctx::say`] noted of a record.
+    pub fn says(&self, src: &SourceData, kind: &str, source_id: &str) -> Option<&str> {
+        self.says.get(&Self::key(src, kind, source_id)).map(String::as_str)
+    }
+
+    /// Whether a record is known to be deleted at its install.
+    fn deleted_there(&self, key: &MapKey) -> bool {
+        !self.says.contains_key(key)
+            && self.said_of.contains(&(key.app.clone(), key.instance.clone(), key.kind.clone()))
+    }
+
+    /// Whether each record of another install that became `target` says what this one says, so
+    /// that `target` can say it too. So it is when no other install has one.
+    pub fn agreed(&self, src: &SourceData, kind: &str, source_id: &str, target: i64) -> bool {
+        let mine = self.says(src, kind, source_id);
+        self.sharing(src, kind, target)
+            .all(|key| mine.is_some() && self.says.get(key).map(String::as_str) == mine)
+    }
+
+    /// Whether another record this install has became `target`.
+    pub fn is_of_another(&self, src: &SourceData, kind: &str, source_id: &str, target: i64) -> bool {
+        let mine = Self::key(src, kind, source_id);
+        self.maps.iter().any(|(key, kept)| {
+            kept.target == target
+                && key.kind == kind
+                && key.app == mine.app
+                && key.instance == mine.instance
+                && key.source_id != source_id
+                && self.says.contains_key(key)
+        })
+    }
+
+    /// Whether a noted source record became something else in this run than it was before, or
+    /// has only now become anything.
+    pub fn came_now(&self, src: &SourceData, kind: &str, source_id: &str) -> bool {
+        self.came_now.contains(&Self::key(src, kind, source_id))
     }
 
     /// Whether what a record became is as the import left it: `updated_at` of it is no later
@@ -265,16 +408,19 @@ impl Ctx {
             .collect()
     }
 
-    /// The source record another install's record of a kind became the target of, if any
-    /// other than `src` did.
-    pub fn owner_other_than(&self, src: &SourceData, kind: &str, target: i64) -> Option<String> {
+    /// The records of installs other than `src` that became `target`, but those their install
+    /// has no more.
+    fn sharing(&self, src: &SourceData, kind: &str, target: i64) -> impl Iterator<Item = &MapKey> {
         let app = src.app.map(|a| a.as_str()).unwrap_or_default();
         self.maps
             .iter()
-            .find(|(k, kept)| {
-                kept.target == target && k.kind == kind && !(k.app == app && k.instance == src.instance)
+            .filter(move |(k, kept)| {
+                kept.target == target
+                    && k.kind == kind
+                    && !(k.app == app && k.instance == src.instance)
+                    && !self.deleted_there(k)
             })
-            .map(|(k, _)| crate::source::key_of_raw(&k.app, &k.instance))
+            .map(|(k, _)| k)
     }
 
     /// The records of a kind of installs other than `src` which became `target`, each as the
@@ -285,13 +431,8 @@ impl Ctx {
         kind: &str,
         target: i64,
     ) -> Vec<(SourceApp, String, String)> {
-        let app = src.app.map(|a| a.as_str()).unwrap_or_default();
-        self.maps
-            .iter()
-            .filter(|(k, kept)| {
-                kept.target == target && k.kind == kind && !(k.app == app && k.instance == src.instance)
-            })
-            .filter_map(|(k, _)| Some((SourceApp::parse(&k.app)?, k.instance.clone(), k.source_id.clone())))
+        self.sharing(src, kind, target)
+            .filter_map(|k| Some((SourceApp::parse(&k.app)?, k.instance.clone(), k.source_id.clone())))
             .collect()
     }
 
@@ -453,6 +594,9 @@ impl Ctx {
         let kept = Kept { target, print: print.or_else(|| before.and_then(|b| b.print.clone())) };
         if before == Some(&kept) {
             return Ok(());
+        }
+        if before.map(|b| b.target) != Some(target) && self.says.contains_key(&key) {
+            self.came_now.insert(key.clone());
         }
         self.hold(key, kept);
         if self.pending.len() >= FLUSH_AT {

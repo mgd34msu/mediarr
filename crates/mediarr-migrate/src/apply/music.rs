@@ -97,17 +97,27 @@ pub async fn metadata_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         )
         .filter(|p| !given.contains(&p.id));
         let target = current.map(|p| p.id);
+        let parted = ctx
+            .mapped(src, "metadataProfile", &id)
+            .is_some_and(|b| Some(b) != target && existing.iter().any(|p| p.id == b));
         input.name = name_for(current.map(|p| p.name.as_str()), &name, &src.key, |wanted| {
             existing.iter().any(|p| p.name.eq_ignore_ascii_case(wanted))
         });
         let mark = ctx.tally.mark();
         if current.is_none() && input.name != name {
+            let why = if parted {
+                "it was shared with another install, and this import shows no such change there, so this one \
+                 was added under this name; the artists that are here keep the one they have, so choose it for \
+                 those it is for"
+            } else {
+                "there is another metadata profile of that name, so this one was added under this name"
+            };
             ctx.tally.unmapped(
                 &src.key,
                 format!("metadata profile: {name}"),
                 "name",
                 Some(input.name.clone()),
-                "there is another metadata profile of that name, so this one was added under this name",
+                why,
             );
         }
         // The fixed profile, and one another install set up the same way, are left as they are.

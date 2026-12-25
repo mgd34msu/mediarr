@@ -33,7 +33,7 @@ use super::connect::availability;
 use super::quality::quality_id;
 use super::rank;
 use super::settings::language_code;
-use crate::ctx::{Ctx, PlannedTitle};
+use crate::ctx::{Ctx, PlannedTitle, lacking};
 use crate::model::SourceApp;
 use crate::print;
 use crate::source::SourceData;
@@ -1037,6 +1037,11 @@ fn gone_print(before: Option<&str>) -> String {
     parts.join(".")
 }
 
+/// The profile a version has, as it is noted for one that waits for its own.
+fn profile_text(version: &Version) -> String {
+    version.profile_id.unwrap_or_default().to_string()
+}
+
 /// Which parts of a version were changed at its install since `before`.
 #[derive(Debug, Clone, Copy)]
 struct Changes {
@@ -1828,7 +1833,7 @@ async fn title(
         .or_else(|| versions.iter().find(|v| trimmed(&v.path) == trimmed(&path)))
         .map(|v| v.id);
     let before = ctx.print_before(src, "version", &source_id).filter(|_| !shared).map(str::to_string);
-    let changes = Changes::since(before.as_deref(), &print);
+    let mut changes = Changes::since(before.as_deref(), &print);
     let source_numeric = v::i(record, "id").unwrap_or(0);
     let mut nodes = match lib.app {
         SourceApp::Sonarr => {
@@ -1842,8 +1847,14 @@ async fn title(
     };
     let item_count: usize = nodes.iter().map(Node::count).sum();
     let source_files: Vec<&Value> = lib.files.get(&source_numeric).cloned().unwrap_or_default();
-    if own.is_some() && found.is_none() && before.is_some() && !changes.any() {
+    // Whether the install changed it since is not known of one that was imported by a version that
+    // noted nothing: it stays removed then as well.
+    let unnoted = own.filter(|_| !shared && ctx.unnoted(src, "version", &source_id));
+    if own.is_some() && found.is_none() && (unnoted.is_some() || before.is_some() && !changes.any()) {
         // The title, or the version of it this install is, was removed here and stays so.
+        if let Some(own) = unnoted {
+            ctx.remember_quietly(src, "version", &source_id, own, &print).await?;
+        }
         ctx.tally.found(&src.key, "version", 1);
         ctx.tally.found(&src.key, "item", item_count);
         ctx.tally.found(&src.key, "mediaFile", source_files.len());
@@ -1900,16 +1911,26 @@ async fn title(
         (None, None) => &[],
     };
     let order = recall_all(ctx, src, items, &mut nodes, found.is_none() || shared);
+    // A version whose quality profile was not here when it came over got another in its place. It
+    // gets its own as soon as that is here, unless another was chosen for it since.
+    let wanted = v::i(record, "qualityProfileId").filter(|p| *p > 0);
+    let stand_in = ctx.lacks(src, "version", &source_id).filter(|_| !shared).map(str::to_string);
+    let waiting = stand_in
+        .is_some_and(|stand_in| versions.iter().any(|v| Some(v.id) == found && profile_text(v) == stand_in));
+    changes.profile |=
+        waiting && wanted.is_some_and(|p| ctx.mapped(src, "qualityProfile", &p.to_string()).is_some());
     if before.is_some() && changes.any() {
         ctx.tally.updated(&src.key, "title", format!("{name} ({})", changes.named()));
     }
     // A version that is not here is added with all there is to it.
     let changes = if found.is_some() { changes } else { Changes::since(None, &print) };
 
-    let profile = match v::i(record, "qualityProfileId").filter(|p| *p > 0 && changes.profile) {
+    let mut without_profile = false;
+    let profile = match wanted.filter(|_| changes.profile || waiting) {
         Some(p) => match ctx.mapped(src, "qualityProfile", &p.to_string()) {
             Some(target) => Some(target),
             None => {
+                without_profile = true;
                 ctx.tally.unmapped(
                     &src.key,
                     "library",
@@ -2175,6 +2196,7 @@ async fn title(
         ctx.remember_quietly(src, "item", source, *id, print).await?;
     }
     ctx.remember(src, "title", &source_id, title_id).await?;
+    let print = if without_profile { lacking(&print, profile_text(&version)) } else { print };
     ctx.remember_quietly(src, "version", &source_id, version.id, &print).await?;
 
     let adopting = Adopting {

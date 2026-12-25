@@ -23,9 +23,9 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, is_copy};
 use crate::model::SourceApp;
-use crate::source::SourceData;
+use crate::source::{SourceData, key_of};
 use crate::value as v;
 
 /// Runs one step of one install; a step that cannot run is counted as failed, and the run
@@ -92,7 +92,7 @@ fn one_by_one<T>(
 /// The record already here that one of `src` is written to: the one it became before, else
 /// one of its name, else the copy made under its name with the install's key added. One that
 /// another install became too is written to only when both say the same, so that neither
-/// overwrites the other's.
+/// overwrites the other's; and one another record of `src` became is that one's.
 fn counterpart<'a, T>(
     ctx: &Ctx,
     src: &SourceData,
@@ -102,12 +102,84 @@ fn counterpart<'a, T>(
     of: impl Fn(&T) -> (i64, &str),
     same: impl Fn(&T) -> bool,
 ) -> Option<&'a T> {
-    let fits = |t: &T| same(t) || ctx.other_owners(src, kind, of(t).0).is_empty();
-    let copy = format!("{name} ({}", src.key).to_lowercase();
+    let alone = |t: &T| ctx.other_owners(src, kind, of(t).0).is_empty();
+    let free = |t: &T| !ctx.is_of_another(src, kind, source_id, of(t).0);
+    // Names need not be unique at the install where nothing was noted of the kind.
+    let noted = ctx.says(src, kind, source_id).is_some();
     ctx.mapped(src, kind, source_id)
-        .and_then(|b| existing.iter().find(|t| of(t).0 == b && fits(t)))
-        .or_else(|| existing.iter().find(|t| of(t).1.eq_ignore_ascii_case(name) && fits(t)))
-        .or_else(|| existing.iter().find(|t| of(t).1.to_lowercase().starts_with(&copy) && same(t)))
+        .and_then(|b| existing.iter().find(|t| of(t).0 == b))
+        .filter(|t| same(t) || ctx.agreed(src, kind, source_id, of(t).0))
+        .or_else(|| {
+            existing.iter().find(|t| of(t).1.eq_ignore_ascii_case(name) && free(t) && (same(t) || alone(t)))
+        })
+        .or_else(|| {
+            existing
+                .iter()
+                .find(|t| is_copy(of(t).1, name, &src.key) && free(t) && (same(t) || noted && alone(t)))
+        })
+}
+
+/// Where a record of an install goes that others refer to by its name, such as a profile.
+struct Place {
+    /// The record here it is written to; none when one is made for it.
+    target: Option<i64>,
+    /// The name it is written under.
+    name: String,
+    /// Another install set `target` up the same way, so there is nothing to write.
+    settled: bool,
+    /// What the record was until now, when other installs have that one too and do not say the
+    /// same: it stays as it is.
+    shared: Option<i64>,
+}
+
+/// The place of a record of `src` among those that are here, in every run: see [`counterpart`]
+/// and [`name_for`].
+fn place<T>(
+    ctx: &Ctx,
+    src: &SourceData,
+    (kind, source_id): (&str, &str),
+    name: &str,
+    existing: &[T],
+    of: impl Fn(&T) -> (i64, &str),
+    same: impl Fn(&T) -> bool,
+) -> Place {
+    let current = counterpart(ctx, src, (kind, source_id), name, existing, &of, &same);
+    let target = current.map(|t| of(t).0);
+    Place {
+        target,
+        name: name_for(current.map(|t| of(t).1), name, &src.key, |wanted| {
+            existing.iter().any(|t| of(t).1.eq_ignore_ascii_case(wanted))
+        }),
+        settled: current.is_some_and(|t| same(t) && !ctx.other_owners(src, kind, of(t).0).is_empty()),
+        shared: ctx
+            .mapped(src, kind, source_id)
+            .filter(|before| Some(*before) != target && existing.iter().any(|t| of(t).0 == *before)),
+    }
+}
+
+/// The installs other than `src` that have a record which became `target`, as the report names
+/// them.
+fn sharers(ctx: &Ctx, src: &SourceData, kind: &str, target: i64) -> String {
+    let owners = ctx.other_owners(src, kind, target);
+    owners.iter().map(|(app, instance)| key_of(*app, instance)).collect::<Vec<_>>().join(" and ")
+}
+
+/// Reports a record that was changed at `src` and stays as it is here, because it became one
+/// record (`shared`) with those of installs that do not have the change. `whose` are the records
+/// that go by it.
+fn leave_shared(ctx: &mut Ctx, src: &SourceData, kind: &str, name: &str, shared: i64, whose: &str) {
+    let others = sharers(ctx, src, kind, shared);
+    let key = &src.key;
+    ctx.tally.skipped(
+        key,
+        kind,
+        name,
+        format!(
+            "it is shared with {others}, and this import shows no such change there, so it stays as it was \
+             here, for the {whose} of {key} too; an import of all of them with the same change takes it over, \
+             and to have it for {key} alone, add it here under another name"
+        ),
+    );
 }
 
 /// The name a record is written under: the one its counterpart has when that is this name or a
@@ -122,6 +194,23 @@ fn name_for(current: Option<&str>, name: &str, key: &str, taken: impl Fn(&str) -
         }
         _ => free_name(taken, name, key),
     }
+}
+
+/// The quality profile that a record which adds titles, such as an import list, should have in
+/// place of the one it has (`current`): that of its install, when it was not here before (the
+/// record came `without`), or when it is parted now from the one it shared.
+fn late_profile(
+    ctx: &Ctx,
+    src: &SourceData,
+    profile: Option<i64>,
+    current: Option<i64>,
+    without: bool,
+) -> Option<i64> {
+    let id = profile?.to_string();
+    let now = ctx.mapped(src, "qualityProfile", &id)?;
+    let parted = ctx.parted.get(&Ctx::key(src, "qualityProfile", &id));
+    let late = current.map_or(without, |current| parted == Some(&current));
+    late.then_some(now)
 }
 
 /// Why the settings of a record would not be stored, for a dry run. `check` holds them against
@@ -157,6 +246,11 @@ pub async fn apply(
 ) -> mediarr_core::Result<()> {
     let all = ordered(sources);
 
+    for src in &all {
+        quality::note(ctx, src);
+        indexers::note_app_profiles(ctx, src);
+        subtitles::note_profiles(ctx, src);
+    }
     for src in &all {
         step!(ctx, src, "tag", basics::tags(ctx, src));
     }
