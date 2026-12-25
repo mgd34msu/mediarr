@@ -370,6 +370,14 @@ impl Pipeline {
             self.remove_note(version.id).await;
             return Ok(None);
         };
+        // No file can be put back then, and without the note nobody would know later that one has to be.
+        if fs.safe_mode() {
+            return Ok(Some(
+                "Mediarr was stopped during an import with a script; that is put right once it runs without safe \
+                 mode"
+                    .to_string(),
+            ));
+        }
         let recorded = self.core().files().of_version(version.id).await?;
         let (mut left, mut gone, mut has_name_back) = (Vec::new(), Vec::new(), false);
         for file in &recorded {
