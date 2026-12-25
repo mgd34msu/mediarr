@@ -108,6 +108,14 @@ fn either(a: &Triggers, b: &Triggers) -> Triggers {
     serde_json::from_value(both).unwrap_or_else(|_| a.clone())
 }
 
+/// The switches that are on in `a` and off in `b`.
+fn only_on_in(a: &Triggers, b: &Triggers) -> Vec<String> {
+    let (Ok(Value::Object(a)), Ok(b)) = (serde_json::to_value(a), serde_json::to_value(b)) else {
+        return Vec::new();
+    };
+    a.into_iter().filter(|(key, on)| *on == json!(true) && !v::flag(&b, key)).map(|(key, _)| key).collect()
+}
+
 /// Whether any of the switches is about titles, rather than about the program itself.
 fn of_titles(t: &Triggers) -> bool {
     t.on_grab
@@ -511,6 +519,16 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     (either(&was, &triggers), media)
                 };
                 silenced = was.any() && !both.any();
+                let still_on = only_on_in(&both, &triggers_of(record, &was));
+                if before == Some(current.id) && !still_on.is_empty() {
+                    ctx.tally.unmapped(
+                        &src.key,
+                        format!("notification: {name}"),
+                        still_on.join(", "),
+                        Some("false".into()),
+                        "another install has this notification too, or it was set up here first, so this stays on",
+                    );
+                }
                 if !follows && twice(&both) && !twice(&was) && !twice(&triggers) {
                     ctx.tally.unmapped(
                         &src.key,
