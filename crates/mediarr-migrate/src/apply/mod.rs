@@ -203,7 +203,7 @@ pub async fn apply(
         step!(ctx, src, "mediaManagement", settings::configuration(ctx, src));
     }
     for src in all.iter().filter(|s| is(s, ARR) || is(s, &[SourceApp::Prowlarr])) {
-        step!(ctx, src, "notification", connect::notifications_of(ctx, src));
+        step!(ctx, src, "notification", connect::notifications_of(ctx, src, &all));
     }
     for src in all.iter().filter(|s| is(s, ARR)) {
         step!(ctx, src, "importList", connect::import_lists(ctx, src));
