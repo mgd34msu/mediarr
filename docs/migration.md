@@ -367,6 +367,14 @@ what the install said of it, so a later run makes nothing twice:
   *Brought up to date*. When you changed the same record in Mediarr too, the values of the install
   win; of a title only what was changed there is written (its folder, monitoring, quality profile,
   settings or tags).
+- **A title that was removed at an install** stays in Mediarr with its files, but the version that
+  install brought is no longer monitored, so it is not downloaded again. The report names it under
+  *Brought up to date*. When you changed its monitoring or its folder in Mediarr, it stays monitored
+  and is only named. When more than half of the titles of an install are gone at once, nothing is
+  changed.
+- **What several installs share**, such as a download client, a notification or a media server,
+  follows them when the same was changed at all of them in one run. What only one of them changed is
+  named in the report.
 - **Everything else stays as it is in Mediarr**: what you changed stays changed, and what you removed
   stays removed (*Left removed* in the report).
 - **Requests, issues with their comments, and the permissions and limits of the users the import
