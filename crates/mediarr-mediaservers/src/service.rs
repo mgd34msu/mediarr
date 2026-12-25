@@ -964,7 +964,10 @@ impl MediaServers {
             }
             self.note_synced(&row, synced, error).await?;
         }
-        self.inner.events.publish("mediaServerItem", Action::Sync, None, &result);
+        // Who hears of it looks at every request that waits.
+        if result.servers > 0 {
+            self.inner.events.publish("mediaServerItem", Action::Sync, None, &result);
+        }
         Ok(result)
     }
 
