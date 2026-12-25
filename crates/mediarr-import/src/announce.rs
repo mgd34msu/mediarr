@@ -9,7 +9,6 @@ use mediarr_core::media::library::{Item, Title, Version};
 use mediarr_downloads::Downloads;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::custom_formats::original_language_of;
-use mediarr_releases::parser;
 use serde_json::Value;
 
 use crate::local::{GrabInfo, three_letter_code};
@@ -167,7 +166,7 @@ pub async fn release_info(
     formats: &[String],
     score: i32,
 ) -> ReleaseInfo {
-    let parsed = kind.map(|kind| parser::parse(kind, &grab.title));
+    let parsed = kind.map(|kind| grab.read(kind));
     let episodes = parsed.as_ref().and_then(|p| p.episode.as_ref());
     let release_type = episodes
         .and_then(|e| serde_json::to_value(e.release_type()).ok())

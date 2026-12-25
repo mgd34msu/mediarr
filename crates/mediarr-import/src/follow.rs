@@ -147,7 +147,7 @@ async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> 
         data.insert("protocol".to_string(), release.protocol.as_str().to_string());
     }
     let kind = pipeline.releases().kind_of(&detail.title.media_type).ok();
-    let parsed = kind.map(|k| mediarr_releases::parser::parse(k, &grab.title));
+    let parsed = kind.map(|k| grab.read(k));
     let quality = parsed.as_ref().map(|p| p.quality);
     pipeline
         .core()
