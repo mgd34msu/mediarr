@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mediarr_core::events::Action;
+use mediarr_core::root_folders::RootFolder;
 use mediarr_core::{Error, Result};
 use mediarr_importlists::ImportLists;
 use mediarr_importlists::exclusions::ExclusionInput;
@@ -23,8 +24,8 @@ use serde_json::{Map, Value, json};
 use super::basics::{root_at, root_folders_here, tags_for};
 use super::fields::{Filled, described, fill};
 use super::library::int_choice;
-use super::{counterpart, free_name, name_for, refusal};
-use crate::ctx::{Ctx, Since};
+use super::{counterpart, free_name, late_profile, name_for, refusal};
+use crate::ctx::{Ctx, Since, lacking};
 use crate::model::SourceApp;
 use crate::paths::SCRIPT_KIND;
 use crate::print;
@@ -783,6 +784,48 @@ fn says_the_same(here: &HereList, input: &ListInput) -> bool {
         && tags(&here.tags) == tags(&input.tags)
 }
 
+/// The root folder an import list of an install adds to, when it is here.
+async fn list_root(ctx: &Ctx, roots: &[RootFolder], media_type: &str, record: &Value) -> Option<i64> {
+    let path = v::s(record, "rootFolderPath").unwrap_or_default();
+    root_at(ctx, roots, media_type, &path).await.filter(|r| r.media_type == media_type).map(|r| r.id)
+}
+
+/// Whether an import list of an install adds by itself.
+fn adds_alone(record: &Value) -> bool {
+    v::b(record, "enableAutomaticAdd").or_else(|| v::b(record, "enableAuto")).unwrap_or(true)
+}
+
+/// The quality profile an import list of an install adds with, by its id there.
+fn list_profile(record: &Value) -> Option<i64> {
+    v::i(record, "qualityProfileId").or_else(|| v::i(record, "profileId"))
+}
+
+/// What a list came over without, as it is remembered: the root folder it was given in place of
+/// its own (0 for none, when it was also kept from adding by itself), and whether it was
+/// without its quality profile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Without {
+    root: Option<i64>,
+    profile: bool,
+}
+
+impl Without {
+    fn read(text: Option<&str>) -> Self {
+        let parts = || text.unwrap_or_default().split(',');
+        Self {
+            root: parts().find_map(|part| part.strip_prefix("root=")?.parse().ok()),
+            profile: parts().any(|part| part == "profile"),
+        }
+    }
+
+    /// The fingerprint `print` with this noted in it.
+    fn noted_in(self, print: &str) -> String {
+        let root = self.root.map(|root| format!("root={root}"));
+        let parts: Vec<String> = root.into_iter().chain(self.profile.then(|| "profile".into())).collect();
+        if parts.is_empty() { print.to_string() } else { lacking(print, parts.join(",")) }
+    }
+}
+
 /// The fingerprint of an import list.
 fn list_print(src: &SourceData, record: &Value) -> String {
     let named = [
@@ -864,33 +907,67 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         match ctx.since(src, "importList", &id, &name, &print, here) {
             Since::Take => {}
             Since::Same(target) => {
+                let current = existing.iter().find(|l| l.id == target).and_then(|l| l.stored.clone());
+                let Some(current) = current else { continue };
+                let mut input = ListInput {
+                    name: current.name.clone(),
+                    implementation: current.implementation.clone(),
+                    media_type: current.media_type.clone(),
+                    enabled: current.enabled,
+                    enable_auto: current.enable_auto,
+                    monitor: Some(current.monitor.clone()),
+                    search_on_add: current.search_on_add,
+                    root_folder_id: current.root_folder_id,
+                    profile_id: current.profile_id,
+                    version_data: current.version_data.clone(),
+                    settings: current.settings.clone(),
+                    tags: current.tags.clone(),
+                };
+                let mut news = Vec::new();
                 let renewed = renewed_sign_in(ctx, src, "importList", &id, record);
-                let current = existing.iter().find(|l| l.id == target).and_then(|l| l.stored.as_ref());
-                if let Some((sign_in, current)) = renewed.zip(current) {
-                    let filled = fill(app, &kind.id, &described(&kind.fields), &sign_in);
+                if let Some(sign_in) = &renewed {
+                    let filled = fill(app, &kind.id, &described(&kind.fields), sign_in);
                     let mut settings = current.settings.as_object().cloned().unwrap_or_default();
                     settings.extend(filled.settings);
-                    let input = ListInput {
-                        name: current.name.clone(),
-                        implementation: current.implementation.clone(),
-                        media_type: current.media_type.clone(),
-                        enabled: current.enabled,
-                        enable_auto: current.enable_auto,
-                        monitor: Some(current.monitor.clone()),
-                        search_on_add: current.search_on_add,
-                        root_folder_id: current.root_folder_id,
-                        profile_id: current.profile_id,
-                        version_data: current.version_data.clone(),
-                        settings: Value::Object(settings),
-                        tags: current.tags.clone(),
-                    };
+                    input.settings = Value::Object(settings);
+                    news.push("its sign-in");
+                }
+                // What was not here when the list came over, unless something else was chosen for
+                // it here since.
+                let before = Without::read(ctx.lacks(src, "importList", &id));
+                let mut without = before;
+                if let Some(given) = before.root {
+                    let own = list_root(ctx, &roots, media_type, record).await;
+                    if current.root_folder_id.unwrap_or_default() != given {
+                        without.root = None;
+                    } else if own.is_some() {
+                        without.root = None;
+                        input.root_folder_id = own;
+                        input.enable_auto |= given == 0 && adds_alone(record);
+                        news.push("its root folder");
+                    }
+                }
+                let profile =
+                    late_profile(ctx, src, list_profile(record), current.profile_id, before.profile);
+                if let Some(profile) = profile {
+                    input.profile_id = Some(profile);
+                    news.push("its quality profile");
+                }
+                without.profile &= input.profile_id.is_none();
+                if !news.is_empty() {
                     if !ctx.dry_run
                         && let Err(e) = service.update(target, input).await
                     {
                         ctx.tally.failed(&src.key, "importList", &name, e.to_string());
                         continue;
                     }
-                    ctx.tally.updated(&src.key, "importList", format!("{name} (its sign-in)"));
+                    ctx.tally.updated(&src.key, "importList", format!("{name} ({})", news.join(", ")));
+                }
+                if without != before {
+                    let print = without.noted_in(&print);
+                    ctx.remember_quietly(src, "importList", &id, target, &print).await?;
+                }
+                if renewed.is_some() {
                     remember_sign_in(ctx, src, ("importList", &id), target, record).await?;
                 }
                 continue;
@@ -927,13 +1004,10 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             None => None,
         };
         let root_path = v::s(record, "rootFolderPath").unwrap_or_default();
-        let root = root_at(ctx, &roots, media_type, &root_path)
-            .await
-            .filter(|r| r.media_type == media_type)
-            .map(|r| r.id);
-        let profile = v::i(record, "qualityProfileId")
-            .or_else(|| v::i(record, "profileId"))
-            .and_then(|p| ctx.mapped(src, "qualityProfile", &p.to_string()));
+        let root = list_root(ctx, &roots, media_type, record).await;
+        let wanted = list_profile(record).filter(|p| *p > 0);
+        let profile = wanted.and_then(|p| ctx.mapped(src, "qualityProfile", &p.to_string()));
+        let mut without = Without { root: None, profile: wanted.is_some() && profile.is_none() };
         let mut version_data = Map::new();
         if let Some(a) = v::get(record, "minimumAvailability").and_then(availability) {
             version_data.insert("minimumAvailability".into(), json!(a));
@@ -963,9 +1037,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             implementation: kind.id.clone(),
             media_type: media_type.to_string(),
             enabled: v::b(record, "enabled").or_else(|| v::b(record, "enable")).unwrap_or(true),
-            enable_auto: v::b(record, "enableAutomaticAdd")
-                .or_else(|| v::b(record, "enableAuto"))
-                .unwrap_or(true),
+            enable_auto: adds_alone(record),
             monitor,
             search_on_add: v::flag(record, "searchOnAdd")
                 || v::flag(record, "searchForMissingEpisodes")
@@ -1018,6 +1090,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             let first = roots.iter().find(|r| r.media_type == media_type);
             input.root_folder_id = kept.or_else(|| first.map(|r| r.id));
             if !root_path.is_empty() && kept.is_none() {
+                without.root = Some(input.root_folder_id.unwrap_or_default());
                 let why = match first {
                     Some(first) => {
                         format!(
@@ -1080,6 +1153,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             given.insert(stand_in);
+            let print = without.noted_in(&print);
             ctx.remember_as(src, "importList", &id, stand_in, &name, &print).await?;
             existing.retain(|l| l.id != stand_in);
             existing.push(HereList {
@@ -1128,6 +1202,7 @@ pub async fn import_lists(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     }
                 }
                 given.insert(view.id);
+                let print = without.noted_in(&print);
                 ctx.remember_as(src, "importList", &id, view.id, &name, &print).await?;
                 remember_sign_in(ctx, src, ("importList", &id), view.id, record).await?;
                 existing.retain(|l| l.id != view.id);
