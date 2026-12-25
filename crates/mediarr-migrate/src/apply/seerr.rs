@@ -1659,7 +1659,57 @@ struct Found {
     scan_on_import: bool,
 }
 
+/// The kinds under which the address and the token are remembered that an install gave for a media
+/// server, so that a later import can tell them from what was entered here.
+const ADDRESS: &str = "mediaServerAddress";
+const TOKEN: &str = "mediaServerToken";
+
+/// The fingerprint of where a media server is.
+fn address_print(host: &str, port: i32, use_ssl: bool, url_base: &str) -> String {
+    let host = host.trim().to_lowercase();
+    print::of(&json!([host, port, use_ssl, url_base.trim().trim_matches('/')]))
+}
+
+/// The fingerprint of where Mediarr has a media server.
+fn place_of(server: &server_row::Model) -> String {
+    address_print(&server.host, server.port, server.use_ssl, &server.url_base)
+}
+
+/// Whether an install gave this address or token of a media server when it was last imported.
+fn given_before(ctx: &Ctx, src: &SourceData, kind: &str, id: &str, print: &str) -> bool {
+    ctx.mapped(src, kind, id).is_some() && !ctx.changed(src, kind, id, print)
+}
+
+/// Remembers the address and the token an install gives for the media server `target`.
+async fn remember_given(ctx: &mut Ctx, src: &SourceData, server: &Found, target: i64) -> Result<()> {
+    let id = &server.source_id;
+    ctx.remember_quietly(src, ADDRESS, id, target, &server.address()).await?;
+    if let Some(token) = &server.token {
+        ctx.remember_quietly(src, TOKEN, id, target, &print::of(&json!(token))).await?;
+    }
+    Ok(())
+}
+
+/// Whether every other install that has the media server `target` says it is where `server` says.
+/// `all` are the installs of the run: one that is not among them says nothing.
+fn all_say(ctx: &Ctx, src: &SourceData, all: &[&SourceData], server: &Found, target: i64) -> bool {
+    ctx.others_behind(src, "mediaServer", target).into_iter().all(|(app, instance, id)| {
+        let Some(of) = all.iter().find(|s| s.app == Some(app) && s.instance == instance) else {
+            return false;
+        };
+        match found_servers(of).into_iter().find(|s| s.source_id == id) {
+            Some(theirs) => theirs.host.eq_ignore_ascii_case(&server.host) && theirs.port == server.port,
+            // It was removed there.
+            None => of.problems.is_empty(),
+        }
+    })
+}
+
 impl Found {
+    fn address(&self) -> String {
+        address_print(&self.host, self.port, self.use_ssl, &self.url_base)
+    }
+
     fn print(&self) -> String {
         print::of(&json!([
             self.kind,
@@ -1780,7 +1830,8 @@ fn found_servers(src: &SourceData) -> Vec<Found> {
     out
 }
 
-pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
+/// Brings over the media servers an install knows. `all` are the installs of the run.
+pub async fn media_servers(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Result<()> {
     let found = found_servers(src);
     ctx.tally.found(&src.key, "mediaServer", found.len());
     if found.is_empty() {
@@ -1792,8 +1843,13 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         let print = server.print();
         let id = server.source_id.clone();
         let here = |t| existing.iter().any(|s| s.id == t);
-        if ctx.since(src, "mediaServer", &id, &server.name, &print, here) != Since::Take {
-            continue;
+        match ctx.since(src, "mediaServer", &id, &server.name, &print, here) {
+            Since::Take => {}
+            Since::Same(target) => {
+                remember_given(ctx, src, &server, target).await?;
+                continue;
+            }
+            Since::Removed => continue,
         }
         if let Some((area, field)) = &server.hidden {
             ctx.tally.masked(&src.key, area.clone(), *field);
@@ -1819,7 +1875,18 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             ctx.remember_quietly(src, "mediaServer", &id, planned, &print).await?;
             continue;
         }
+        // One whose address was corrected here is still the same server, and so is one that has
+        // moved for every install that has it.
+        let before = ctx.mapped(src, "mediaServer", &id);
+        let was = before.and_then(|t| existing.iter().position(|s| s.id == t && (s.kind == "plex") == plex));
+        let from_there =
+            |s: &server_row::Model| ctx.overwrite || given_before(ctx, src, ADDRESS, &id, &place_of(s));
+        let moves = |s: &server_row::Model| from_there(s) && all_say(ctx, src, all, &server, s.id);
+        let same = same.or(was.filter(|n| !from_there(&existing[*n]) || moves(&existing[*n])));
         if let Some(n) = same {
+            let known = before == Some(existing[n].id);
+            let moved = known && place_of(&existing[n]) != server.address() && moves(&existing[n]);
+            let address_changed = known && !given_before(ctx, src, ADDRESS, &id, &server.address());
             ctx.tally.merged(&src.key, "mediaServer");
             let same = &mut existing[n];
             let mut kind = None;
@@ -1840,9 +1907,47 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     );
                 }
             }
-            // A token the server lacked is filled in.
-            let token = server.token.as_ref().filter(|_| same.token.is_empty());
-            if !ctx.dry_run && (kind.is_some() || token.is_some()) {
+            // A token the server lacked is filled in, and one an install gave follows it.
+            let held = ctx.core.tokens().open(&same.token).await.ok();
+            let other = server.token.as_ref().filter(|token| held.as_ref() != Some(*token));
+            let alone = ctx.other_owners(src, "mediaServer", same.id).is_empty();
+            let ours =
+                held.as_ref().is_some_and(|t| given_before(ctx, src, TOKEN, &id, &print::of(&json!(t))));
+            let token = other.filter(|_| same.token.is_empty() || known && (ours || alone && ctx.overwrite));
+            // Another install that has it may have brought the change already.
+            let mut news = Vec::new();
+            let here_already = place_of(same) == server.address();
+            if moved || here_already && ctx.changed(src, ADDRESS, &id, &server.address()) {
+                news.push("its address");
+            } else if address_changed && !here_already {
+                ctx.tally.unmapped(
+                    &src.key,
+                    format!("media server: {}", same.name),
+                    "address",
+                    Some(format!("{}:{}", server.host, server.port)),
+                    format!("Mediarr has this server at {}:{} and keeps that", same.host, same.port),
+                );
+            }
+            let renewed =
+                server.token.as_ref().is_some_and(|t| ctx.changed(src, TOKEN, &id, &print::of(&json!(t))));
+            if known && (token.is_some() || other.is_none() && renewed) {
+                news.push("its key");
+            } else if let Some(other) = other.filter(|_| known && token.is_none())
+                && !given_before(ctx, src, TOKEN, &id, &print::of(&json!(other)))
+            {
+                ctx.tally.unmapped(
+                    &src.key,
+                    format!("media server: {}", same.name),
+                    "token or API key",
+                    None,
+                    "it is another one than Mediarr has for this server, which keeps its own; enter this one in \
+                     the media server settings when Mediarr's is not accepted any more",
+                );
+            }
+            if !news.is_empty() {
+                ctx.tally.updated(&src.key, "mediaServer", format!("{} ({})", same.name, news.join(", ")));
+            }
+            if !ctx.dry_run && (kind.is_some() || token.is_some() || moved) {
                 let mut active: server_row::ActiveModel = same.clone().into();
                 if let Some(kind) = kind {
                     active.kind = Set(kind);
@@ -1850,11 +1955,23 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 if let Some(token) = token {
                     active.token = Set(ctx.core.tokens().seal(token).await?);
                 }
+                if moved {
+                    active.host = Set(server.host.clone());
+                    active.port = Set(server.port);
+                    active.use_ssl = Set(server.use_ssl);
+                    active.url_base = Set(server.url_base.clone());
+                    // Nothing was read there yet, so the next sync reads all of it.
+                    active.admin_user_id = Set(None);
+                    active.last_sync_at = Set(None);
+                    active.watch_synced_at = Set(None);
+                }
                 active.updated_at = Set(mediarr_db::now());
                 *same = active.update(&conn).await?;
             }
-            // Of one that is here only what it lacks is filled in.
-            ctx.remember_quietly(src, "mediaServer", &id, same.id, &print).await?;
+            // Of one that was set up here only what it lacks is filled in.
+            let target = same.id;
+            ctx.remember_quietly(src, "mediaServer", &id, target, &print).await?;
+            remember_given(ctx, src, &server, target).await?;
             continue;
         }
         let Some(token) = server.token.clone() else {
@@ -1905,6 +2022,7 @@ pub async fn media_servers(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             Ok(saved) => {
                 ctx.tally.imported(&src.key, "mediaServer");
                 ctx.remember_quietly(src, "mediaServer", &id, saved.id, &print).await?;
+                remember_given(ctx, src, &server, saved.id).await?;
                 existing.push(saved);
             }
             Err(e) => ctx.tally.failed(&src.key, "mediaServer", &server.name, e.to_string()),
