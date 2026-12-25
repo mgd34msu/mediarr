@@ -157,6 +157,7 @@ The data directory belongs to Mediarr. It holds:
 | `logs/` | Log files. Their level, size and how many are kept are set in Settings › General, Logging. |
 | `backups/` | Backups, in a folder per kind (`manual/`, `scheduled/`, `update/`). The folder can be moved in Settings › General. |
 | `cache/` | Scratch files of the subtitle work. Can be deleted while Mediarr is stopped; it fills it again. |
+| `import-scripts/` | A small note for each import with a script of yours that is under way, so that Mediarr can undo the import when it was stopped in the middle. The note goes when the import is over. |
 | `metadata/images/` | Pictures. One that is only shown small, such as the posters of the library, is kept as copies up to 500 pixels high; the original is kept only when it is shown or written to a folder at its own size. The room for them is *Most megabytes of pictures* in Settings › Metadata, 2048 by default; System › Health says when the library needs more. Can be deleted while Mediarr is stopped; it fills it again. |
 | `copies/` | The [local copies](#local-copies) of metadata sources, one `SOURCE.sqlite` file each, unless another folder is set in Settings › Metadata. They can be deleted while Mediarr is stopped; it fills them again, which for TMDB takes a day or more. |
 | `Definitions/Custom/` | [Indexer definitions of your own](#indexer-definitions-of-your-own). You put them there, and nothing can bring them back. Not part of a [backup](#backups). |
