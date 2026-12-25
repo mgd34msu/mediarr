@@ -170,7 +170,7 @@ image builds at full speed on an amd64 machine (and the other way round) without
 The build arguments `RUST_VERSION`, `BUN_VERSION`, `DEBIAN_RELEASE` and `CARGO_PROFILE`
 (`dist` by default; `release` builds faster) can be changed with `--build-arg`.
 
-The last step of a `dist` build optimises the whole program at once and needs about 8 GB of
+The last step of a `dist` build optimises the whole program and needs several gigabytes of
 memory for that, for each platform that is built at the same time.
 
 ## Docker Compose
@@ -466,7 +466,7 @@ Two cargo profiles make optimised builds:
 | Profile | Use |
 |---|---|
 | `release` | Fast enough to build often: thin LTO, 4 codegen units, debug information stripped. |
-| `dist` | What release archives and the image use: full LTO, 1 codegen unit, all symbols stripped. Slower to build, smaller and somewhat faster. `cargo build --profile dist` writes to `target/dist/`. |
+| `dist` | What release archives and the image use: thin LTO, 1 codegen unit, all symbols stripped. Slower to build, smaller and somewhat faster. `cargo build --profile dist` writes to `target/dist/`. |
 
 ### Linux release archives
 

@@ -118,9 +118,9 @@ strip = "debuginfo"
 
 # What release archives and the Docker image are built with: slower to build than `release`,
 # smaller and somewhat faster to run. Panics stay unwinding: the server answers a request whose
-# handler panicked instead of stopping.
+# handler panicked instead of stopping. The LTO stays thin: full LTO kept one thread busy for half
+# an hour, and the build for arm64 did not finish on GitHub's machines.
 [profile.dist]
 inherits = "release"
-lto = "fat"
 codegen-units = 1
 strip = "symbols"

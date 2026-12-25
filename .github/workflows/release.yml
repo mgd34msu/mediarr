@@ -136,7 +136,7 @@ jobs:
         run: scripts/try-image mediarr:try
 
   # The programs come from the archives: compiling them here for both architectures at once
-  # would need 16 GB of memory, all this machine has, and take as long as the archives again.
+  # would take as long as the archives again, and more memory than one of them needs.
   image:
     needs: [try-archives, try-image]
     runs-on: ubuntu-24.04
