@@ -205,22 +205,23 @@ pub async fn stage_within(
         match fs.copy_link(from, &at, beside, at.parent().unwrap_or(&at)).await {
             Ok(()) => {}
             Err(error) if error.is_safe_mode() || error.io_kind() == Some(ErrorKind::AlreadyExists) => {
-                return Err(error.to_string());
+                return Err(told_of(&error, &at, to));
             }
             // Where no link can be made, the library gets the file itself.
             Err(error) => {
+                let error = told_of(&error, &at, to);
                 tracing::warn!(%error, "a link could not be made; the file it leads to is copied");
-                fs.copy(from, &at).await.map_err(|e| e.to_string())?;
+                fs.copy(from, &at).await.map_err(|e| told_of(&e, &at, to))?;
             }
         }
         original_left = !stays;
         if stays { Transferred::Copied } else { Transferred::Moved }
     } else if stays {
-        link_or_copy(fs, from, &at, settings.copy_using_hardlinks).await?
+        link_or_copy(fs, from, &at, to, settings.copy_using_hardlinks).await?
     } else if waits {
         // Not renamed: what a program that is stopped leaves under a temporary name is deleted
         // later, so it must never be the only one.
-        link_or_copy(fs, from, &at, true).await?;
+        link_or_copy(fs, from, &at, to, true).await?;
         original_left = true;
         Transferred::Moved
     } else {
@@ -249,17 +250,25 @@ async fn modified(fs: &Fs, path: &Path) -> Option<SystemTime> {
     fs.metadata(path).await.ok()?.modified().ok()
 }
 
-async fn link_or_copy(fs: &Fs, from: &Path, to: &Path, link: bool) -> Result<Transferred, String> {
+/// What went wrong with the file at `at`, told of `to`, the name it is to have. A temporary name
+/// is another one at every try, and an import that fails for the same reason as before would be
+/// news every time.
+fn told_of(error: &mediarr_fs::FsError, at: &Path, to: &Path) -> String {
+    error.to_string().replace(&at.display().to_string(), &to.display().to_string())
+}
+
+/// Links or copies `from` to `at`, from where it is to become `to`.
+async fn link_or_copy(fs: &Fs, from: &Path, at: &Path, to: &Path, link: bool) -> Result<Transferred, String> {
     if link {
-        match fs.hard_link(from, to).await {
+        match fs.hard_link(from, at).await {
             Ok(()) => return Ok(Transferred::HardLinked),
             Err(error) if error.is_safe_mode() || error.io_kind() == Some(ErrorKind::AlreadyExists) => {
-                return Err(error.to_string());
+                return Err(told_of(&error, at, to));
             }
             Err(error) => note_no_link(fs, from, to, &error).await,
         }
     }
-    fs.copy(from, to).await.map_err(|e| e.to_string())?;
+    fs.copy(from, at).await.map_err(|e| told_of(&e, at, to))?;
     Ok(Transferred::Copied)
 }
 
@@ -321,10 +330,11 @@ impl Staged {
         if self.at != self.to
             && let Err(error) = fs.rename(&self.at, &self.to).await
         {
+            let error = told_of(&error, &self.at, &self.to);
             if original_there {
                 self.take_back(fs).await;
             }
-            return Err(error.to_string());
+            return Err(error);
         }
         if let Some(date) = self.date
             && modified(fs, &self.to).await != Some(date)
