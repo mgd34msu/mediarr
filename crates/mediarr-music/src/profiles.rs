@@ -7,6 +7,7 @@
 //! `None` profile can be neither changed nor deleted, and a profile an artist uses cannot be
 //! deleted.
 
+use chrono::{DateTime, Utc};
 use mediarr_core::{Core, Error, Result};
 use mediarr_db::sea_orm::ActiveValue::{NotSet, Set};
 use mediarr_db::sea_orm::{ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, QueryFilter, QueryOrder};
@@ -72,7 +73,32 @@ pub mod entity {
 
 /// Schema of the metadata profiles, for both database engines.
 pub fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-    vec![Box::new(Profiles)]
+    vec![Box::new(Profiles), Box::new(ScanOnce)]
+}
+
+/// The program before this step recorded MP3 files with a variable bitrate without a quality, and
+/// the tracks of some live albums as those of the studio album. A scan sets that right, and until
+/// then releases are compared with the wrong file: the daily scan is due at the next start. A new
+/// library has no such task yet.
+#[derive(Debug)]
+struct ScanOnce;
+
+impl MigrationName for ScanOnce {
+    fn name(&self) -> &str {
+        "music_0002_scan_once"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for ScanOnce {
+    async fn up(&self, m: &SchemaManager) -> std::result::Result<(), DbErr> {
+        let due = Query::update()
+            .table("scheduled_task")
+            .value("last_execution", DateTime::<Utc>::UNIX_EPOCH)
+            .and_where(Expr::col("name").eq(crate::commands::RESCAN_FOLDERS))
+            .to_owned();
+        m.exec_stmt(due).await
+    }
 }
 
 #[derive(Debug)]
