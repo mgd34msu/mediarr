@@ -1410,6 +1410,7 @@ impl Pipeline {
         {
             tracing::warn!(%error, "whether the names of the files are free could not be read");
         }
+        let in_place = if request.manual { self.recorded_among(&detail, items).await } else { Vec::new() };
         // Those that did come in, from outside the library.
         let mut arrived: HashMap<i64, Coming> = HashMap::new();
         for (place, mut file) in ready {
@@ -1448,7 +1449,31 @@ impl Pipeline {
                 );
             }
         }
+        self.forget_emptied(&in_place).await;
         results.into_iter().flatten().collect()
+    }
+
+    /// The ids of the files among `items` that are recorded for an episode or a track already.
+    async fn recorded_among(&self, detail: &TitleDetail, items: &[&ImportItem]) -> Vec<i64> {
+        let mut out = Vec::new();
+        for version in &detail.title.versions {
+            let recorded = self.core.files().of_version(version.id).await.unwrap_or_default();
+            let sent = |file: &MediaFile| items.iter().any(|item| item.path == file.path);
+            out.extend(recorded.iter().filter(|f| !f.item_ids.is_empty() && sent(f)).map(|f| f.id));
+        }
+        out
+    }
+
+    /// Removes the records of those files that had to give all they were recorded for to another
+    /// one, and got nothing of their own because their turn was refused: a record for nothing
+    /// keeps the title from being renamed. The files stay on disk, where a scan looks at them.
+    async fn forget_emptied(&self, ids: &[i64]) {
+        for id in ids {
+            let is_empty = self.core.files().get(*id).await.is_ok_and(|file| file.item_ids.is_empty());
+            if is_empty && let Err(error) = self.core.files().remove(*id).await {
+                tracing::warn!(%error, "the record of a file that is of no episode could not be removed");
+            }
+        }
     }
 
     /// Puts the copies of a film or an episode in a better quality before the largest one: a
