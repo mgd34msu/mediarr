@@ -401,10 +401,13 @@ impl Waiting {
 }
 
 /// Looks at what waits in [`Waiting`], as many files at once as media files are searched at
-/// once.
+/// once. What still waits when the application closes is left to the next [`INDEX`].
 async fn index_waiting(subtitles: Subtitles, waiting: Arc<Waiting>) {
     loop {
         let slot = subtitles.inner.probes.take(subtitles.settings().concurrent_jobs).await;
+        if subtitles.core().closing() {
+            return;
+        }
         let Some(id) = waiting.take() else {
             drop(slot);
             waiting.more.notified().await;
@@ -423,6 +426,8 @@ async fn index_waiting(subtitles: Subtitles, waiting: Arc<Waiting>) {
             });
             match looked.await {
                 Ok(Ok(())) => {}
+                // The database was closed under it.
+                _ if subtitles.core().closing() => return,
                 Ok(Err(error)) => tracing::warn!(id, %error, "subtitles of a media file not indexed"),
                 Err(error) => {
                     tracing::error!(id, %error, "indexing the subtitles of a media file stopped");

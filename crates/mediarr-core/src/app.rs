@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -85,6 +86,8 @@ struct Inner {
     /// What makes this process the only one on its data directory and database; let go of
     /// when the core is closed.
     instance: tokio::sync::Mutex<Option<Instance>>,
+    /// See [`Core::closing`].
+    closing: AtomicBool,
     started_at: DateTime<Utc>,
 }
 
@@ -497,6 +500,7 @@ impl Core {
                 provided: std::sync::Mutex::new(Declarations::new()),
                 followers: std::sync::Mutex::new(Vec::new()),
                 instance: tokio::sync::Mutex::new(Some(instance)),
+                closing: AtomicBool::new(false),
                 started_at: mediarr_db::now(),
             }),
         };
@@ -654,6 +658,7 @@ impl Core {
     /// them. For the moment a stop is asked for, while open requests are still answered;
     /// [`Core::stop`] comes after it.
     pub async fn begin_stop(&self) {
+        self.inner.closing.store(true, Ordering::SeqCst);
         self.inner.scheduler.shutdown();
         self.inner.commands.begin_shutdown().await;
     }
@@ -706,6 +711,7 @@ impl Core {
     /// Writes everything reported so far to the stored log, stops it, and closes the
     /// database. Nothing reported afterwards is stored: the stored log needs the database.
     pub async fn close(&self) {
+        self.inner.closing.store(true, Ordering::SeqCst);
         // Before the database goes, so that the last thing reported is written too.
         let written = self.inner.logs.shutdown();
         let stored =
@@ -719,6 +725,12 @@ impl Core {
         if let Some(instance) = self.inner.instance.lock().await.take() {
             let _ = tokio::time::timeout(limit, instance.release()).await;
         }
+    }
+
+    /// Whether the application is about to close, and the database with it. What goes through a
+    /// long list in the background begins with nothing more then.
+    pub fn closing(&self) -> bool {
+        self.inner.closing.load(Ordering::SeqCst)
     }
 
     pub fn config(&self) -> &Config {
