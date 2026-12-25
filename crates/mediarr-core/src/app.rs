@@ -32,8 +32,8 @@ use crate::tags::Tags;
 /// Free space in the data directory below which a warning is raised.
 const LOW_SPACE: u64 = 500 * 1024 * 1024;
 
-/// How long the stop waits for what it has written to the database before it asks whether the
-/// database is there at all, and how long that answer may take. All of it together has to fit
+/// How often the stop asks whether the database is there at all while it waits for something to be
+/// written there, and how long that answer may take. All of it together has to fit
 /// between the time the server gives running commands (35 seconds) and the 45 seconds after which
 /// Docker and systemd end the process by force.
 const ASK_AFTER: Duration = Duration::from_secs(1);
@@ -674,16 +674,27 @@ impl Core {
     /// Waits for `work`, a part of the stop that writes to the database: for `grace`, and then for
     /// as long as the database answers. Each statement for a server that is out of reach takes half
     /// a minute to fail, and the process would be ended by force before the last of them has.
-    async fn wait_while_database_answers(&self, grace: Duration, work: impl Future<Output = ()>, what: &str) {
+    /// Whether the work was done.
+    async fn wait_while_database_answers(
+        &self,
+        grace: Duration,
+        work: impl Future<Output = ()>,
+        what: &str,
+    ) -> bool {
         let mut work = std::pin::pin!(work);
-        let mut patience = grace.saturating_add(ASK_AFTER);
+        let mut patience = grace;
         while tokio::time::timeout(patience, &mut work).await.is_err() {
-            if !self.database_answers().await {
+            let answers = tokio::select! {
+                () = &mut work => return true,
+                answers = self.database_answers() => answers,
+            };
+            if !answers {
                 tracing::warn!("the database does not answer; stopping goes on without {what}");
-                return;
+                return false;
             }
             patience = ASK_AFTER;
         }
+        true
     }
 
     /// Whether the database can be reached now. A SQLite database always can: it is a file.
@@ -697,9 +708,10 @@ impl Core {
     pub async fn close(&self) {
         // Before the database goes, so that the last thing reported is written too.
         let written = self.inner.logs.shutdown();
-        self.wait_while_database_answers(Duration::ZERO, written, "storing the last log records").await;
+        let stored =
+            self.wait_while_database_answers(Duration::ZERO, written, "storing the last log records").await;
         // With the server gone there is nobody to take leave of, and waiting for it takes long.
-        let limit = if self.database_answers().await { Duration::MAX } else { ASK_AFTER };
+        let limit = if stored && self.database_answers().await { Duration::MAX } else { ASK_AFTER };
         if let Ok(Err(e)) = tokio::time::timeout(limit, self.inner.db.close()).await {
             tracing::warn!(error = %e, "the database did not close cleanly");
         }
