@@ -660,7 +660,7 @@ impl ArtistService {
         }
         let named: Vec<String> = albums_to_monitor.iter().chain(by_hand).cloned().collect();
         let albums = Self::kept_albums(&artist, &profile, &named);
-        let items = albums
+        let mut items: Vec<NewItem> = albums
             .iter()
             .map(|album| {
                 let mut item = data::new_album(album, &[]);
@@ -670,6 +670,8 @@ impl ArtistService {
                 item
             })
             .collect();
+        let held = self.held_by_merged(None, &artist, &items).await?;
+        items.retain(|i| i.foreign_id.as_ref().is_none_or(|id| named.contains(id) || !held.contains(id)));
         let new = NewTitle {
             media_type: MEDIA_TYPE.into(),
             foreign_id: data::foreign_id(&artist).unwrap_or_else(|| format!("musicbrainz:{mbid}")),
@@ -1054,7 +1056,7 @@ impl ArtistService {
     /// they come with a later refresh, once the other artist is deleted.
     async fn held_by_merged(
         &self,
-        title_id: i64,
+        title_id: Option<i64>,
         artist: &Artist,
         albums: &[NewItem],
     ) -> Result<HashSet<String>> {
@@ -1259,7 +1261,7 @@ impl ArtistService {
         }
         outcome.updated = changes.len();
         library.update_items(title_id, &changes).await?;
-        let held = self.held_by_merged(title_id, artist, &added).await?;
+        let held = self.held_by_merged(Some(title_id), artist, &added).await?;
         added.retain(|album| !album.foreign_id.as_ref().is_some_and(|id| held.contains(id)));
         let with_files: HashSet<i64> = {
             let mut tracks = HashSet::new();

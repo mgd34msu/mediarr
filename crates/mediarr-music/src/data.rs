@@ -114,10 +114,11 @@ pub(crate) async fn known_as(core: &Core, mbid: &str) -> mediarr_core::Result<Ve
     Ok(found.into_iter().map(|(id, name, _)| (id, name)).collect())
 }
 
-/// The other artists of the library that have some of these albums, each with those it has.
+/// The artists of the library that have some of these albums, each with those it has. That of
+/// `title_id` is left out.
 pub(crate) async fn holders(
     core: &Core,
-    title_id: i64,
+    title_id: Option<i64>,
     albums: &[String],
 ) -> mediarr_core::Result<BTreeMap<i64, Vec<String>>> {
     use mediarr_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
@@ -129,7 +130,7 @@ pub(crate) async fn holders(
             .column(item::Column::TitleId)
             .column(item::Column::ForeignId)
             .filter(item::Column::Kind.eq("album"))
-            .filter(item::Column::TitleId.ne(title_id))
+            .filter(item::Column::TitleId.ne(title_id.unwrap_or_default()))
             .filter(item::Column::ForeignId.is_in(some.iter().map(String::as_str)))
             .into_tuple()
             .all(core.db().conn())
