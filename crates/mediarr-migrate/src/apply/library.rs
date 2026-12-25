@@ -1025,6 +1025,18 @@ fn version_print(app: SourceApp, src: &SourceData, record: &Value, path: &str, d
     prints.join(".")
 }
 
+/// What stands for `monitored` in the fingerprint of a version whose title the install has no
+/// more. It is like nothing an install says, so a title that is there again is taken as it is there.
+const GONE: &str = "gone";
+
+/// The fingerprint `before` of a version, once its title is gone from the install.
+fn gone_print(before: Option<&str>) -> String {
+    let mut parts: Vec<&str> = before.unwrap_or_default().split('.').collect();
+    parts.resize(parts.len().max(2), "");
+    parts[1] = GONE;
+    parts.join(".")
+}
+
 /// Which parts of a version were changed at its install since `before`.
 #[derive(Debug, Clone, Copy)]
 struct Changes {
@@ -1567,6 +1579,7 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
         others: ctx.of_other_instances(src, "version"),
         taken: Default::default(),
     };
+    let known = ctx.mapped_all(src, "version");
     let total = titles.len() as u64;
     for (n, record) in titles.iter().enumerate() {
         if n % PROGRESS_EVERY == 0 {
@@ -1580,6 +1593,7 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
         }
     }
     ctx.progress("importing", &src.key, "title", total, total);
+    titles_gone_there(ctx, src, &lib, known).await?;
     for (parent, count) in std::mem::take(&mut lib.detached) {
         ctx.tally.unmapped(
             &src.key,
@@ -1674,6 +1688,86 @@ fn taken_by(
         .iter()
         .filter(|v| trimmed(&v.path) == trimmed(path))
         .find_map(|v| lib.goes_before(src, v.id, own == Some(v.id)))
+}
+
+/// Stops monitoring what an install brought and has no more: its files went with it, so it would
+/// be missing here and downloaded again. The title stays, and so does what was changed here since.
+/// `known` are the versions the install had brought before this run, by its ids of the titles.
+async fn titles_gone_there(
+    ctx: &mut Ctx,
+    src: &SourceData,
+    lib: &Library<'_>,
+    known: HashMap<String, i64>,
+) -> Result<()> {
+    // Only a list that was read whole tells what is not in it.
+    if src.problems.iter().any(|(kind, _)| kind == "title") {
+        return Ok(());
+    }
+    let listed: HashSet<String> = src.list("title").iter().filter_map(v::source_id).collect();
+    let (there, mut gone): (Vec<_>, Vec<_>) = known.into_iter().partition(|(id, _)| listed.contains(id));
+    // A title that was removed and added again is there under another id.
+    let again: HashSet<i64> = listed.iter().filter_map(|id| ctx.mapped(src, "version", id)).collect();
+    gone.retain(|(id, version)| {
+        let handled = ctx.print_before(src, "version", id).is_some_and(|p| p.split('.').nth(1) == Some(GONE));
+        !handled && !again.contains(version) && !lib.others.contains_key(version)
+    });
+    gone.sort_by_key(|(_, version)| *version);
+    // Another library under the name of this install does not say that its titles were removed.
+    if gone.len() > there.len() {
+        ctx.tally.unmapped(
+            &src.key,
+            "library",
+            "titles",
+            Some(format!("{} titles", gone.len())),
+            format!(
+                "{} does not have most of the titles any more that were imported from it, so they were left as they \
+                 are: remove or stop monitoring here what you do not want",
+                src.key
+            ),
+        );
+        return Ok(());
+    }
+    for (id, version) in gone {
+        let Some(title) = ctx.mapped(src, "title", &id) else { continue };
+        let detail = match ctx.core.library().get_title(title).await {
+            Ok(detail) => detail,
+            Err(Error::NotFound(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        let Some(version) = detail.title.versions.iter().find(|v| v.id == version) else { continue };
+        let name = &detail.title.name;
+        let before = ctx.print_before(src, "version", &id).map(str::to_string);
+        let as_brought = before.as_deref().is_some_and(|before| {
+            let is = |part: usize, now: Value| before.split('.').nth(part) == Some(print::of(&now).as_str());
+            let folder = trimmed(&version.path);
+            is(1, json!(true)) && (is(0, json!(folder)) || is(0, json!(format!("{folder}/"))))
+        });
+        if version.monitored && !as_brought && !ctx.overwrite {
+            ctx.tally.unmapped(
+                &src.key,
+                "library",
+                name.clone(),
+                None,
+                format!(
+                    "{} does not have this title any more. It was changed in Mediarr since it was imported, so it \
+                     is still monitored here: remove it or stop monitoring it when you do not want it",
+                    src.key
+                ),
+            );
+            continue;
+        }
+        if version.monitored && !ctx.dry_run {
+            let change = VersionChange { monitored: Some(false), ..Default::default() };
+            if let Err(e) = ctx.core.library().update_version(version.id, change).await {
+                ctx.tally.failed(&src.key, "title", name, e.to_string());
+                continue;
+            }
+        }
+        let now = if version.monitored { "removed there, not monitored any more" } else { "removed there" };
+        ctx.tally.updated(&src.key, "title", format!("{name} ({now})"));
+        ctx.remember_quietly(src, "version", &id, version.id, &gone_print(before.as_deref())).await?;
+    }
+    Ok(())
 }
 
 async fn title(
