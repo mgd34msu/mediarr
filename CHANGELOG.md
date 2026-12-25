@@ -3,7 +3,7 @@
 Every release lists what changed. This file is built into each release and shown on System,
 Updates.
 
-## 0.1.0 (2026-12-15)
+## 0.1.0 (2026-12-24)
 
 - One application for movies, series and music, with subtitles, indexers and requests built in
 - Several tracked versions of a title, such as 1080p and 4K, each with its own quality profile, root folder and monitored state
