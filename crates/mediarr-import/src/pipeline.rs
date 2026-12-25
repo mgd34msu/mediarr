@@ -1335,7 +1335,7 @@ impl Pipeline {
                 // An older program recorded the songs of live albums as those of the studio album,
                 // which would have them deleted with its files, and some files without a quality.
                 if waits.is_none() && self.has_records_to_check(&detail, version).await? {
-                    self.scan_version(&detail, version).await?;
+                    self.scan_version(&detail, version, true).await?;
                     scanned = true;
                 }
             }
