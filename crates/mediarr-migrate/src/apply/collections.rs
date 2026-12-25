@@ -4,12 +4,13 @@
 //! only the default install's are taken over; those of another install (`4K`) are reported.
 
 use mediarr_core::Result;
-use mediarr_movies::collections::{Collections, TakenOver};
+use mediarr_movies::collections::{CollectionChange, Collections, TakenOver};
 
 use super::basics::{real, root_at, root_folders_here, tags_for};
 use super::connect::availability;
+use super::late_profile;
 use super::library::version_name;
-use crate::ctx::{Ctx, Since};
+use crate::ctx::{Ctx, Since, lacking};
 use crate::print;
 use crate::source::SourceData;
 use crate::value as v;
@@ -67,8 +68,27 @@ pub async fn collections(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         }
         // Only whether it is monitored is taken over of one that is here already.
         let print = print::of(&print::picked(record, &["monitored"]));
-        if ctx.since(src, KIND, &id, &name, &print, |_| here.is_some()) != Since::Take {
-            continue;
+        let wanted = v::i(record, "qualityProfileId");
+        match ctx.since(src, KIND, &id, &name, &print, |_| here.is_some()) {
+            Since::Take => {}
+            Since::Same(_) => {
+                let without = ctx.lacks(src, KIND, &id).is_some();
+                let late = here.and_then(|here| {
+                    Some((here.id, late_profile(ctx, src, wanted, here.profile_id, without)?))
+                });
+                let Some((target, profile)) = late else { continue };
+                let change = CollectionChange { profile_id: Some(profile), ..Default::default() };
+                if !ctx.dry_run
+                    && let Err(e) = service.update(target, change).await
+                {
+                    ctx.tally.failed(&src.key, KIND, &name, e.to_string());
+                    continue;
+                }
+                ctx.tally.updated(&src.key, KIND, format!("{name} (its quality profile)"));
+                ctx.remember_quietly(src, KIND, &id, target, &print).await?;
+                continue;
+            }
+            Since::Removed => continue,
         }
         if before.is_some() || here.as_ref().is_some_and(|here| here.monitored) {
             ctx.tally.merged(&src.key, KIND);
@@ -91,8 +111,7 @@ pub async fn collections(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             );
             continue;
         };
-        let profile =
-            v::i(record, "qualityProfileId").and_then(|p| ctx.mapped(src, "qualityProfile", &p.to_string()));
+        let profile = wanted.and_then(|p| ctx.mapped(src, "qualityProfile", &p.to_string()));
         let mark = ctx.tally.mark();
         if profile.is_none() {
             ctx.tally.unmapped(
@@ -122,6 +141,7 @@ pub async fn collections(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         };
         match service.take_over(new).await {
             Ok(target) => {
+                let print = if profile.is_none() { lacking(&print, "profile") } else { print };
                 ctx.tally.imported(&src.key, KIND);
                 ctx.remember_as(src, KIND, &id, target, &name, &print).await?;
                 taken.push(target);

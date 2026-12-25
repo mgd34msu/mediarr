@@ -196,6 +196,23 @@ fn name_for(current: Option<&str>, name: &str, key: &str, taken: impl Fn(&str) -
     }
 }
 
+/// The quality profile that a record which adds titles, such as an import list, should have in
+/// place of the one it has (`current`): that of its install, when it was not here before (the
+/// record came `without`), or when it is parted now from the one it shared.
+fn late_profile(
+    ctx: &Ctx,
+    src: &SourceData,
+    profile: Option<i64>,
+    current: Option<i64>,
+    without: bool,
+) -> Option<i64> {
+    let id = profile?.to_string();
+    let now = ctx.mapped(src, "qualityProfile", &id)?;
+    let parted = ctx.parted.get(&Ctx::key(src, "qualityProfile", &id));
+    let late = current.map_or(without, |current| parted == Some(&current));
+    late.then_some(now)
+}
+
 /// Why the settings of a record would not be stored, for a dry run. `check` holds them against
 /// the rules of their kind; those that need one of the secrets in `missing`, which the source
 /// kept back, are stored without it, so they are tried with something in its place.

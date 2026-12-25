@@ -78,6 +78,22 @@ pub enum Since {
     Removed,
 }
 
+/// What stands in a stored fingerprint between what the source said of the record and what was
+/// left out of it here. It is a word, as a fingerprint can hold any single sign.
+const LACKS: &str = "|lacks:";
+
+/// The fingerprint of a record that came over without something another record would have been
+/// needed for: `what` tells the step what that was. The record counts as unchanged all the
+/// same, and a later run that has the other record gives it what it lacks.
+pub fn lacking(print: &str, what: impl std::fmt::Display) -> String {
+    format!("{print}{LACKS}{what}")
+}
+
+/// What the source said of a record, of a stored fingerprint.
+fn said_in(print: &str) -> &str {
+    print.split_once(LACKS).map_or(print, |(said, _)| said)
+}
+
 /// Whether `label` is a copy of `name`, made beside another record of that name for the install
 /// `key`.
 pub fn is_copy(label: &str, name: &str, key: &str) -> bool {
@@ -114,6 +130,12 @@ pub struct Ctx {
     /// The sorts of records of which `says` holds all an install has: its application and
     /// instance, and the kind.
     said_of: HashSet<(String, String, String)>,
+    /// The noted source records that became another record in this run than before, or one at
+    /// all.
+    came_now: HashSet<MapKey>,
+    /// What quality profiles were until this run, which are parted now from those of other
+    /// installs.
+    pub parted: HashMap<MapKey, i64>,
     /// What records that were removed here were found again as, by kind and former id.
     made_again: HashMap<(String, i64), i64>,
     /// The labels of the tags that stay removed here, for the records that turn out to need one.
@@ -161,6 +183,8 @@ impl Ctx {
             pending: Vec::new(),
             says: Default::default(),
             said_of: Default::default(),
+            came_now: Default::default(),
+            parted: Default::default(),
             made_again: Default::default(),
             removed_tags: Default::default(),
             removed_titles: Default::default(),
@@ -193,20 +217,27 @@ impl Ctx {
     /// imported. Nothing when the run is to import such records again.
     pub fn same(&self, src: &SourceData, kind: &str, source_id: &str, print: &str) -> Option<i64> {
         let kept = self.maps.get(&Self::key(src, kind, source_id)).filter(|_| !self.overwrite)?;
-        (kept.print.as_deref() == Some(print)).then_some(kept.target)
+        (kept.print.as_deref().map(said_in) == Some(print)).then_some(kept.target)
     }
 
     /// The fingerprint a source record had when it was imported. Nothing when the run is to
     /// import such records again.
     pub fn print_before(&self, src: &SourceData, kind: &str, source_id: &str) -> Option<&str> {
         let kept = self.maps.get(&Self::key(src, kind, source_id)).filter(|_| !self.overwrite)?;
-        kept.print.as_deref()
+        kept.print.as_deref().map(said_in)
+    }
+
+    /// What a source record came over without, as [`lacking`] noted it. Nothing when the run is
+    /// to import such records again.
+    pub fn lacks(&self, src: &SourceData, kind: &str, source_id: &str) -> Option<&str> {
+        let kept = self.maps.get(&Self::key(src, kind, source_id)).filter(|_| !self.overwrite)?;
+        kept.print.as_deref()?.split_once(LACKS).map(|(_, what)| what)
     }
 
     /// Whether the source says something else of a record than when it was imported.
     pub fn changed(&self, src: &SourceData, kind: &str, source_id: &str, print: &str) -> bool {
         let kept = self.maps.get(&Self::key(src, kind, source_id));
-        kept.and_then(|kept| kept.print.as_deref()).is_some_and(|before| before != print)
+        kept.and_then(|kept| kept.print.as_deref()).is_some_and(|before| said_in(before) != said_in(print))
     }
 
     /// What a record is to this run, counted unless it is taken in. `here` tells whether what
@@ -276,7 +307,7 @@ impl Ctx {
         key.kind == "tag"
             || self.made_again.get(&(key.kind.clone(), gone)) == Some(&here)
             || others.all(|(other, kept)| match (self.says.get(key), self.says.get(other)) {
-                (None, _) => kept.print.as_deref() == Some(print),
+                (None, _) => kept.print.as_deref().map(said_in) == Some(print),
                 (mine, theirs) => mine == theirs,
             })
     }
@@ -320,6 +351,12 @@ impl Ctx {
                 && key.source_id != source_id
                 && self.says.contains_key(key)
         })
+    }
+
+    /// Whether a noted source record became something else in this run than it was before, or
+    /// has only now become anything.
+    pub fn came_now(&self, src: &SourceData, kind: &str, source_id: &str) -> bool {
+        self.came_now.contains(&Self::key(src, kind, source_id))
     }
 
     /// Whether what a record became is as the import left it: `updated_at` of it is no later
@@ -538,6 +575,9 @@ impl Ctx {
         let kept = Kept { target, print: print.or_else(|| before.and_then(|b| b.print.clone())) };
         if before == Some(&kept) {
             return Ok(());
+        }
+        if before.map(|b| b.target) != Some(target) && self.says.contains_key(&key) {
+            self.came_now.insert(key.clone());
         }
         self.hold(key, kept);
         if self.pending.len() >= FLUSH_AT {
