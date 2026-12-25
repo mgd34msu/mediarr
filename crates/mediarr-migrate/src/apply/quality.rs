@@ -415,7 +415,7 @@ fn scored(formats: impl Iterator<Item = (i64, i32)>) -> BTreeMap<i64, i32> {
 /// The versions this install brought with the quality profile `id` of its own which have the
 /// profile `from` here.
 async fn versions_with(ctx: &Ctx, src: &SourceData, id: &str, from: i64) -> Result<Vec<i64>> {
-    let others = ctx.of_other_instances(src, "version");
+    let others = ctx.of_other_instances(src, "version", |_, _, print| !super::library::is_gone(print));
     let brought: HashSet<i64> = src
         .list("title")
         .iter()

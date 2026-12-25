@@ -378,7 +378,8 @@ what the install said of it, so a later run makes nothing twice:
   install brought is no longer monitored, so it is not downloaded again. The report names it under
   *Brought up to date*. When you changed its monitoring or its folder in Mediarr, it stays monitored
   and is only named. When more than half of the titles of an install are gone at once, nothing is
-  changed.
+  changed. A title that another install of the application has now, in the same folder, goes on as
+  that install says.
 - **What several installs share**, such as a download client, a notification or a media server,
   follows them when the same was changed at all of them in one run. What only one of them changed is
   named in the report.

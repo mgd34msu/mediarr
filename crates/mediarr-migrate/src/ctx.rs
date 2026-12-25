@@ -450,12 +450,22 @@ impl Ctx {
     }
 
     /// What records of a kind became at the other installs of the same application: the
-    /// instances each target belongs to.
-    pub fn of_other_instances(&self, src: &SourceData, kind: &str) -> HashMap<i64, Vec<String>> {
+    /// instances each target belongs to. Only those count that their install still `has`, asked
+    /// with the instance, the record's id there and what it said when it was imported.
+    pub fn of_other_instances(
+        &self,
+        src: &SourceData,
+        kind: &str,
+        has: impl Fn(&str, &str, Option<&str>) -> bool,
+    ) -> HashMap<i64, Vec<String>> {
         let app = src.app.map(|a| a.as_str()).unwrap_or_default();
         let mut out: HashMap<i64, Vec<String>> = HashMap::new();
         for (key, kept) in &self.maps {
-            if key.kind == kind && key.app == app && key.instance != src.instance {
+            if key.kind == kind
+                && key.app == app
+                && key.instance != src.instance
+                && has(&key.instance, &key.source_id, kept.print.as_deref())
+            {
                 out.entry(kept.target).or_default().push(key.instance.clone());
             }
         }

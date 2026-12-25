@@ -305,8 +305,13 @@ pub async fn apply(
     }
     ctx.flush().await?;
 
-    for src in all.iter().filter(|s| is(s, ARR)) {
+    let arr = || all.iter().filter(|s| is(s, ARR));
+    let known: Vec<_> = arr().map(|src| ctx.mapped_all(src, "version")).collect();
+    for src in arr() {
         step!(ctx, src, "title", library::library(ctx, src, &all));
+    }
+    for (src, known) in arr().zip(known) {
+        step!(ctx, src, "title", library::titles_gone_there(ctx, src, &all, known));
     }
     ctx.flush().await?;
     for src in all.iter().filter(|s| is(s, &[SourceApp::Radarr])) {
