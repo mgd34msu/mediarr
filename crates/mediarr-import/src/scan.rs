@@ -10,12 +10,14 @@ use std::time::Duration;
 use mediarr_core::announce::{Body, DeleteReason};
 use mediarr_core::entity::root_folder;
 use mediarr_core::files::{MediaFile, MediaFiles, NewMediaFile, relative_to};
+use mediarr_core::history::{HistoryEventType, NewHistory};
 use mediarr_core::media::library::{Item, TitleDetail, Version, VersionChange};
 use mediarr_core::media_info::SCHEMA_REVISION;
 use mediarr_core::{Error, Result};
 use mediarr_db::sea_orm::{EntityTrait, QuerySelect};
 use mediarr_fs::Fs;
 use mediarr_releases::ReleaseKind;
+use mediarr_releases::custom_formats::FileFormats;
 use mediarr_releases::quality::StoredQuality;
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -24,6 +26,7 @@ use crate::announce::{file_info, item_infos, title_info};
 use crate::film::plain;
 use crate::group::{GroupContext, Identified, disc_folder, groups, source_folder_name};
 use crate::local::LocalFile;
+use crate::organize::with_formats_now;
 use crate::pipeline::{Pipeline, can_hold_media, is_skipped_file, pick_version, record_of};
 use crate::turns::Work;
 
@@ -127,6 +130,25 @@ const FILES_SINCE: &str = "core_0010_library_files";
 /// wrong album: the songs of a live album were taken for those of the studio album.
 const MATCHED_BY_FOLDER_SINCE: &str = "core_0014_command_name_index";
 
+/// Stands for a version whose records were checked in the set of what was looked at.
+fn checked_mark(version: &Version) -> u64 {
+    let mut state = std::hash::DefaultHasher::new();
+    ("records", version.id, &version.path).hash(&mut state);
+    state.finish()
+}
+
+/// Stands for a file whose quality was read from inside it in the same set.
+fn quality_mark(file: &MediaFile) -> u64 {
+    let mut state = std::hash::DefaultHasher::new();
+    ("quality", file.id, &file.path, file.size).hash(&mut state);
+    state.finish()
+}
+
+fn has_no_quality(kind: ReleaseKind, file: &MediaFile) -> bool {
+    let stored = serde_json::from_value::<StoredQuality>(file.quality.clone());
+    !stored.is_ok_and(|stored| stored.resolve(kind).quality.id != 0)
+}
+
 /// The recorded files of one group (an album) that a scan made the records of, and its files
 /// without one.
 #[derive(Default, Hash)]
@@ -229,15 +251,25 @@ impl Pipeline {
         .await
     }
 
+    pub(crate) async fn is_folder_there(&self, version: &Version) -> bool {
+        !version.path.is_empty() && self.core().fs().exists(Path::new(&version.path)).await
+    }
+
     /// Scans the folder of one version. The caller has the turn of the title and has read
     /// `detail` in it.
-    async fn scan_version(&self, detail: &TitleDetail, version: &Version) -> Result<ScanResult> {
+    pub(crate) async fn scan_version(&self, detail: &TitleDetail, version: &Version) -> Result<ScanResult> {
         let kind = self.handler(&detail.title.media_type)?.kind();
         let mut result =
             ScanResult { title_id: detail.title.id, version_id: version.id, ..Default::default() };
         let folder = Path::new(&version.path);
+        let is_there = self.is_folder_there(version).await;
+        if is_there && let Some(why) = self.recover_from_script(version).await? {
+            tracing::info!(title = %detail.title.name, why, "the folder of a title was not scanned");
+            result.skipped.push(why);
+            return Ok(result);
+        }
         let recorded = self.core().files().of_version(version.id).await?;
-        if version.path.is_empty() || !self.core().fs().exists(folder).await {
+        if !is_there {
             result.folder_missing = true;
             self.scan_missing_folder(detail, version, recorded, &mut result).await?;
             return Ok(result);
@@ -248,6 +280,7 @@ impl Pipeline {
         let kept = self.check_recorded(detail, version, recorded, &found, &others, &mut result).await?;
         found.retain(|path| !path.parent().is_some_and(|folder| others.contains(folder)));
         let (mut kept, identified) = self.look_again(detail, version, kept, &found, &mut result).await?;
+        self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(checked_mark(version));
         self.read_qualities(detail, version, &mut kept, &mut result).await?;
         self.analyze_again(&kept, &mut result).await?;
         self.record_unknown(detail, version, &kept, &found, identified, &mut result).await?;
@@ -401,7 +434,8 @@ impl Pipeline {
     /// all of them, and files whose folder is not named for what they are said to be of are
     /// matched again. The files of an album are also matched again, all together, when they are
     /// said to be of several releases of it and when more of them came: which release it is
-    /// shows only in the whole.
+    /// shows only in the whole. For files loose in the folder of the version, whose name says
+    /// nothing of an album, the album in their tags counts.
     async fn look_again(
         &self,
         detail: &TitleDetail,
@@ -423,12 +457,8 @@ impl Pipeline {
                 .max()
         };
         let made_here = |file: &MediaFile| was_found_here(version, &roots, file);
-        // Files brought over from another program are dated before there was a record here.
-        let db = self.core().db();
-        let dates = db.migrated_at(FILES_SINCE).await?.zip(db.migrated_at(MATCHED_BY_FOLDER_SINCE).await?);
-        let is_old = |file: &MediaFile| {
-            made_here(file) && dates.is_some_and(|(first, since)| (first..since).contains(&file.added_at))
-        };
+        let old = self.old_records(version, &kept).await?;
+        let is_old = |file: &MediaFile| old.contains(&file.id);
         let is_strange = |file: &MediaFile| is_old(file) && named(file) == Some(0);
 
         let mut best: HashMap<i64, i64> = HashMap::new();
@@ -457,6 +487,10 @@ impl Pipeline {
             .map(|path| (detail.title.id, Some(version.id), beside_other_discs(path), path))
             .collect();
         let mut again: Vec<Group<'_>> = Vec::new();
+        let is_loose = |file: &MediaFile| {
+            beside_other_discs(Path::new(&file.path)).parent() == Some(Path::new(&version.path))
+        };
+        let whole = |items: &[i64]| items.first().and_then(|item| whole_above(&by_id, *item));
         for ((_, _, folder), paths) in groups(entries) {
             let mut group = Group::default();
             for path in paths {
@@ -466,8 +500,31 @@ impl Pipeline {
                     None => group.unknown.push(path.clone()),
                 }
             }
-            // The folder of an artist whose albums have none says nothing of any of them.
-            if group.recorded.is_empty() || group.has_imported || folder == Path::new(&version.path) {
+            if folder == Path::new(&version.path) {
+                group.recorded.retain(|file| is_old(file.0));
+                let mut state = std::hash::DefaultHasher::new();
+                ("loose", version.id, &group.recorded).hash(&mut state);
+                if !self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(state.finish()) {
+                    continue;
+                }
+                let mut others = Group::default();
+                for file in group.recorded {
+                    let Some(album) = whole(&file.0.item_ids) else { continue };
+                    let album: Vec<&Item> = detail
+                        .items
+                        .iter()
+                        .filter(|item| item.id == album || item.parent_id == Some(album))
+                        .collect();
+                    if crate::group::names_another(self.core(), Path::new(&file.0.path), &album).await {
+                        others.recorded.push(file);
+                    }
+                }
+                if !others.recorded.is_empty() {
+                    again.push(others);
+                }
+                continue;
+            }
+            if group.recorded.is_empty() || group.has_imported {
                 continue;
             }
             let mut releases: HashMap<Option<i64>, HashSet<i64>> = HashMap::new();
@@ -506,6 +563,7 @@ impl Pipeline {
                 let Some((Some(_), now)) = matched.remove(Path::new(&file.path)) else { continue };
                 let items = match now.items {
                     Ok(items) if now.rejections.is_empty() && !items.is_empty() => items,
+                    Ok(items) if is_loose(file) && whole(&items) == whole(&file.item_ids) => continue,
                     _ if !is_strange(file) => continue,
                     _ => {
                         self.drop_record(file, "it is of nothing the library has", result).await?;
@@ -513,7 +571,6 @@ impl Pipeline {
                         continue;
                     }
                 };
-                let whole = |items: &[i64]| items.first().and_then(|item| whole_above(&by_id, *item));
                 let is_same_album = whole(&items) == whole(&file.item_ids);
                 if items == file.item_ids || !(is_same_album || is_old(file)) {
                     continue;
@@ -544,6 +601,40 @@ impl Pipeline {
         Ok((kept, out))
     }
 
+    /// Those of the files that a scan of an older program recorded (see
+    /// [`MATCHED_BY_FOLDER_SINCE`]).
+    async fn old_records(&self, version: &Version, files: &[MediaFile]) -> Result<HashSet<i64>> {
+        // Files brought over from another program are dated before there was a record here.
+        let db = self.core().db();
+        let dates = db.migrated_at(FILES_SINCE).await?.zip(db.migrated_at(MATCHED_BY_FOLDER_SINCE).await?);
+        let Some((first, since)) = dates else { return Ok(HashSet::new()) };
+        let is_old = |file: &MediaFile| (first..since).contains(&file.added_at);
+        if !files.iter().any(is_old) {
+            return Ok(HashSet::new());
+        }
+        let roots = self.root_paths().await?;
+        let old = files.iter().filter(|file| is_old(file) && was_found_here(version, &roots, file));
+        Ok(old.map(|file| file.id).collect())
+    }
+
+    /// Whether a scan has to put the records of a version right before an import deletes files
+    /// because of them, or because it takes any copy for a better one than a file of no known
+    /// quality. While the program runs it is needed once.
+    pub(crate) async fn has_records_to_check(&self, detail: &TitleDetail, version: &Version) -> Result<bool> {
+        if self.group_handler(&detail.title.media_type).is_none() {
+            return Ok(false);
+        }
+        let files = self.core().files().of_version(version.id).await?;
+        let kind = self.handler(&detail.title.media_type)?.kind();
+        let (is_checked, is_unread) = {
+            let looked_at = self.looked_at.lock().unwrap_or_else(|e| e.into_inner());
+            let is_unread =
+                |file: &MediaFile| has_no_quality(kind, file) && !looked_at.contains(&quality_mark(file));
+            (looked_at.contains(&checked_mark(version)), files.iter().any(is_unread))
+        };
+        Ok(is_unread || (!is_checked && !self.old_records(version, &files).await?.is_empty()))
+    }
+
     /// Reads the quality of files that are recorded without one, where it can be read from inside
     /// the file. An older program did not know that of every file, such as an MP3 of a variable
     /// bitrate, and any other copy is taken for a better one than a file of no known quality.
@@ -560,13 +651,9 @@ impl Pipeline {
         let kind = self.handler(&detail.title.media_type)?.kind();
         let mut unknown = Vec::new();
         for file in kept.iter() {
-            let stored = serde_json::from_value::<StoredQuality>(file.quality.clone());
-            if stored.is_ok_and(|stored| stored.resolve(kind).quality.id != 0) {
-                continue;
-            }
-            let mut state = std::hash::DefaultHasher::new();
-            ("quality", file.id, &file.path, file.size).hash(&mut state);
-            if self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(state.finish()) {
+            if has_no_quality(kind, file)
+                && self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(quality_mark(file))
+            {
                 unknown.push(PathBuf::from(&file.path));
             }
         }
@@ -957,6 +1044,7 @@ impl Pipeline {
     /// settings say so.
     async fn forget_missing(&self, detail: &TitleDetail, version: &Version, file: &MediaFile) -> Result<()> {
         self.core().files().remove(file.id).await?;
+        self.note_missing(detail, version, file).await;
         let title = title_info(self.core(), &detail.title, Some(version)).await;
         self.core().events().announce(Body::FileDelete {
             title,
@@ -981,6 +1069,40 @@ impl Pipeline {
             }
         }
         Ok(())
+    }
+
+    /// Puts it in the history that a file is no longer on disk. Its record is gone, and nobody
+    /// would say so later, but that is no reason to stop the scan.
+    async fn note_missing(&self, detail: &TitleDetail, version: &Version, file: &MediaFile) {
+        let title = &detail.title;
+        let (file, custom_formats) = match FileFormats::load(self.core(), &title.media_type).await {
+            Ok(formats) => {
+                let profile = self.profile_of(&title.media_type, version).await;
+                with_formats_now(file.clone(), title, &formats, profile.as_ref())
+            }
+            Err(error) => {
+                tracing::debug!(%error, "the custom formats of a missing file are not known");
+                (file.clone(), Vec::new())
+            }
+        };
+        let row = NewHistory {
+            media_type: title.media_type.clone(),
+            title_id: Some(title.id),
+            version_id: Some(version.id),
+            item_ids: file.item_ids,
+            event_type: Some(HistoryEventType::FileDeleted),
+            source_title: file.relative_path,
+            quality: Some(file.quality),
+            quality_name: Some(file.quality_name),
+            languages: file.languages,
+            custom_formats,
+            custom_format_score: file.custom_format_score,
+            download_id: None,
+            data: [("reason".to_string(), format!("{:?}", DeleteReason::MissingFromDisk))].into(),
+        };
+        if let Err(error) = self.core().history().record(row).await {
+            tracing::warn!(%error, "a file that is no longer on disk could not be put in the history");
+        }
     }
 
     /// The version of a title a request names, or its first.

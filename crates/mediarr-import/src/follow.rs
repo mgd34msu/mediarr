@@ -7,8 +7,9 @@ use std::sync::Arc;
 use mediarr_core::announce::Body;
 use mediarr_core::events::{Action, Received};
 use mediarr_core::history::{HistoryEventType, NewHistory};
-use mediarr_core::media::library::{TitleDetail, Version};
+use mediarr_core::media::library::{Title, TitleDetail, Version};
 use mediarr_releases::custom_formats::{FormatInput, flag_bits_by_name, matching, original_language_of};
+use mediarr_releases::decision::settled_languages;
 use mediarr_releases::language::Language;
 use mediarr_releases::parser::model::ParsedRelease;
 use serde_json::Value;
@@ -93,6 +94,18 @@ fn kept_guid(guid: &str) -> String {
     }
 }
 
+/// A grab with the languages its release was chosen by: one that names none is in the title's
+/// original language. The stored grab has what the name says.
+fn in_its_languages(grab: GrabInfo, title: &Title) -> GrabInfo {
+    let original = original_language_of(title);
+    let named: Vec<Language> = grab.languages.iter().filter_map(|name| Language::by_name(name)).collect();
+    if named.len() < grab.languages.len() || (named.is_empty() && original.is_none()) {
+        return grab;
+    }
+    let settled = settled_languages(named, original);
+    GrabInfo { languages: settled.iter().map(|language| language.name().to_string()).collect(), ..grab }
+}
+
 async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> {
     let Some(grab) = pipeline.grab_by_id(grab_id).await else { return Ok(()) };
     let Some(title_id) = grab.title_id else {
@@ -102,6 +115,7 @@ async fn grabbed(pipeline: &Pipeline, grab_id: i64) -> mediarr_core::Result<()> 
         return Ok(());
     };
     let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
+    let grab = in_its_languages(grab, &detail.title);
     let row = grab_row(pipeline, grab_id).await?;
     let version_id = row.as_ref().and_then(|r| r.version_id);
     let release: Option<mediarr_downloads::model::Release> =
@@ -219,6 +233,7 @@ async fn noted(
     let Some(grab) = pipeline.grab_by_id(grab_id).await else { return Ok(()) };
     let Some(title_id) = grab.title_id else { return Ok(()) };
     let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
+    let grab = in_its_languages(grab, &detail.title);
     let version_id = grab_row(pipeline, grab_id).await?.and_then(|row| row.version_id);
     let mut data = std::collections::BTreeMap::new();
     if let Some(message) = body.get("message").and_then(Value::as_str) {
@@ -257,6 +272,7 @@ async fn failed(pipeline: &Pipeline, grab_id: i64, body: &Value) -> mediarr_core
     let Some(grab) = pipeline.grab_by_id(grab_id).await else { return Ok(()) };
     let Some(title_id) = grab.title_id else { return Ok(()) };
     let Ok(detail) = pipeline.core().library().get_title(title_id).await else { return Ok(()) };
+    let grab = in_its_languages(grab, &detail.title);
     let version_id = grab_row(pipeline, grab_id).await?.and_then(|row| row.version_id);
     let message = body.get("message").and_then(Value::as_str).unwrap_or("The download failed").to_string();
     let mut data = std::collections::BTreeMap::new();

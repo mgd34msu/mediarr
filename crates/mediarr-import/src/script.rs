@@ -1,14 +1,17 @@
 //! What goes with an import script (upstream's `ImportScriptService`) besides running it: the
-//! old files are out of its way while it runs, and what it says on its output is read.
+//! old files are out of its way while it runs, what it says on its output is read, and what it
+//! did is undone when the import is not finished.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
-use mediarr_core::files::{MediaFile, relative_to};
+use mediarr_core::files::{MediaFile, join_path, relative_to};
 use mediarr_core::media::library::Version;
 use mediarr_core::{Error, Result};
 use mediarr_fs::{Fs, FsError};
 use mediarr_releases::ReleaseKind;
+use serde::{Deserialize, Serialize};
 
 use crate::local::is_media;
 use crate::pipeline::Pipeline;
@@ -81,6 +84,72 @@ pub fn aside(file: &MediaFile) -> PathBuf {
     Path::new(&file.path).with_file_name(format!(".mediarr-replaced-{}~", file.id))
 }
 
+/// The folder in the data directory for the notes of imports with a script.
+const NOTES: &str = "import-scripts";
+
+/// For how long nothing was written to a file that a script is done with.
+const AT_REST_FOR: Duration = Duration::from_secs(30);
+
+/// Where a file that is replaced lay while the script ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Old {
+    SetAside,
+    InItsPlace,
+    /// It was gone from the disk before.
+    Missing,
+}
+
+/// What is noted of an import with a script until its file is recorded, one for each version. A
+/// script puts the file at its final place itself. When Mediarr is stopped meanwhile, what lies
+/// there does not say whether it is half a copy, or a second film somebody put there: the note
+/// says that it came from the script, and what to undo.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Note {
+    source: PathBuf,
+    /// The place the script was told, below the folder of the version, which can be moved.
+    destination: String,
+    /// Nothing was there when the script began, so what is there later came from it.
+    was_free: bool,
+    /// The records of the files that are replaced.
+    replaced: Vec<(i64, Old)>,
+    /// The file the script made, below the folder of the version, once the script was done.
+    made: Option<String>,
+}
+
+impl Note {
+    /// Says that the script is done and where its file is.
+    pub fn done(&mut self, version: &Version, file: &Path) {
+        self.made = Some(relative_to(&version.path, file).unwrap_or_else(|| self.destination.clone()));
+    }
+
+    /// The places at which the script can have made files.
+    async fn places(&self, fs: &Fs, version: &Version, replaced: &[MediaFile]) -> Vec<PathBuf> {
+        let destination = PathBuf::from(join_path(&version.path, &self.destination));
+        let mut out: Vec<PathBuf> =
+            self.made.iter().map(|made| PathBuf::from(join_path(&version.path, made))).collect();
+        for file in replaced {
+            let path = PathBuf::from(&file.path);
+            if is_in_the_way(&path, &destination) && fs.symlink_metadata(&aside(file)).await.is_ok() {
+                out.push(path);
+            }
+        }
+        if self.was_free {
+            out.push(destination);
+        }
+        out
+    }
+}
+
+/// Whether a script may still be writing a file.
+async fn may_be_written(fs: &Fs, path: &Path) -> bool {
+    let Some(written) = fs.metadata(path).await.ok().and_then(|meta| meta.modified().ok()) else {
+        return false;
+    };
+    // The clock of a file server can be ahead.
+    let since = SystemTime::now().duration_since(written).unwrap_or_else(|ahead| ahead.duration());
+    since < AT_REST_FOR
+}
+
 /// Whether a script that is told `destination` may write to `path`: the same place, or the same
 /// name with another ending, for a script that makes another container of the file.
 ///
@@ -90,14 +159,28 @@ fn is_in_the_way(path: &Path, destination: &Path) -> bool {
     bare(path) == bare(destination)
 }
 
-/// Puts those of the files to be replaced aside that are in the way of the script. Says whether
-/// nothing is at its destination then, so that what is there later came from the script.
-pub async fn set_aside(fs: &Fs, replaced: &[MediaFile], destination: &Path) -> Result<bool> {
+/// Puts those of the files to be replaced aside that are in the way of the script, which is to
+/// make a file for `version` out of `source` at the place `relative` below its folder.
+pub async fn set_aside(
+    fs: &Fs,
+    version: &Version,
+    replaced: &[MediaFile],
+    source: &Path,
+    relative: &str,
+) -> Result<Note> {
+    let destination = PathBuf::from(join_path(&version.path, relative));
+    let mut lies = Vec::new();
     for (nth, file) in replaced.iter().enumerate() {
         let (path, aside) = (Path::new(&file.path), aside(file));
-        if !is_in_the_way(path, destination) || fs.symlink_metadata(path).await.is_err() {
+        if fs.symlink_metadata(path).await.is_err() {
+            lies.push((file.id, Old::Missing));
             continue;
         }
+        if !is_in_the_way(path, &destination) {
+            lies.push((file.id, Old::InItsPlace));
+            continue;
+        }
+        lies.push((file.id, Old::SetAside));
         // What lies aside already is the recorded file itself, and a rename would replace it.
         let done = if is_gone(fs, &aside).await {
             fs.rename(path, &aside).await.map_err(Error::from)
@@ -115,47 +198,24 @@ pub async fn set_aside(fs: &Fs, replaced: &[MediaFile], destination: &Path) -> R
             return Err(error);
         }
     }
-    Ok(is_gone(fs, destination).await)
-}
-
-/// Undoes what a script did with `source` when the import cannot be finished, and gives the files
-/// that were set aside their names back. The script made the file it `named`, if any, and what
-/// lies at its destination if nothing was there before (`was_free`). A part of a file there
-/// would be in the way of every later import, or be taken for the whole.
-pub async fn put_back(
-    fs: &Fs,
-    replaced: &[MediaFile],
-    source: &Path,
-    destination: &Path,
-    was_free: bool,
-    named: Option<&Path>,
-) {
-    let mut made: Vec<&Path> = named.into_iter().collect();
-    if was_free {
-        made.push(destination);
-    }
-    for file in replaced {
-        let path = Path::new(&file.path);
-        if is_in_the_way(path, destination) && fs.symlink_metadata(&aside(file)).await.is_ok() {
-            made.push(path);
-        }
-    }
-    take_back(fs, source, &made).await;
-    for file in replaced {
-        give_name_back(fs, file).await;
-    }
+    Ok(Note {
+        source: source.to_path_buf(),
+        destination: relative.to_string(),
+        was_free: is_gone(fs, &destination).await,
+        replaced: lies,
+        made: None,
+    })
 }
 
 /// A free name beside a file for what a script put in its place. No scan takes it for a video
 /// or a track, and nothing deletes it.
-async fn name_for_leftover(fs: &Fs, file: &MediaFile) -> PathBuf {
-    let path = Path::new(&file.path);
+async fn name_for_leftover(fs: &Fs, path: &Path, id: i64) -> PathBuf {
     let ending = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let mut name = path.with_file_name(format!("left-by-import-script-{}{ending}~", file.id));
+    let mut name = path.with_file_name(format!("left-by-import-script-{id}{ending}~"));
     let mut number = 1;
     while fs.symlink_metadata(&name).await.is_ok() {
         number += 1;
-        name = path.with_file_name(format!("left-by-import-script-{}-{number}{ending}~", file.id));
+        name = path.with_file_name(format!("left-by-import-script-{id}-{number}{ending}~"));
     }
     name
 }
@@ -168,7 +228,7 @@ async fn give_name_back(fs: &Fs, file: &MediaFile) {
         return;
     }
     if !is_gone(fs, path).await {
-        let leftover = name_for_leftover(fs, file).await;
+        let leftover = name_for_leftover(fs, path, file.id).await;
         if let Err(error) = fs.rename(path, &leftover).await {
             tracing::error!(
                 file = %file.path, lies = %aside.display(), %error,
@@ -194,34 +254,44 @@ async fn give_name_back(fs: &Fs, file: &MediaFile) {
 
 /// Takes back what a script made of `source`. A script that copied left the original where it
 /// was, and its copies are removed. Otherwise the first of `made` goes to where the original
-/// was, and the others stay: any of them can be all there is.
-async fn take_back(fs: &Fs, source: &Path, made: &[&Path]) {
+/// was. What cannot go back, and the others, stay under another name: any of them can be all
+/// there is, but must not be in the way of the next import.
+async fn take_back(fs: &Fs, source: &Path, made: &[PathBuf], version_id: i64) {
     let is_copied = is_original_there(fs, source, made).await;
     let mut is_back = false;
     for made in made {
         if fs.symlink_metadata(made).await.is_err() {
             continue;
         }
-        if !is_copied && is_back {
-            tracing::warn!(file = %made.display(), "a file that an import script made of one that is gone stays");
-            continue;
-        }
-        is_back = true;
-        let undone = if is_copied { fs.remove_file(made).await } else { move_back(fs, made, source).await };
-        if let Err(error) = undone {
+        if is_copied || !is_back {
+            is_back = true;
+            let undone =
+                if is_copied { fs.remove_file(made).await } else { move_back(fs, made, source).await };
+            let Err(error) = undone else { continue };
             tracing::warn!(file = %made.display(), %error, "a file whose import failed could not be taken back");
+        }
+        let leftover = name_for_leftover(fs, made, version_id).await;
+        match fs.rename(made, &leftover).await {
+            Ok(()) => tracing::warn!(
+                file = %made.display(), now = %leftover.display(),
+                "a file that an import script made stays under another name"
+            ),
+            Err(error) => {
+                tracing::warn!(file = %made.display(), %error, "a file of an import script is in the way")
+            }
         }
     }
 }
 
 /// Whether a script left the original where it was. A link in its place to where the script
 /// moved it is not the original.
-async fn is_original_there(fs: &Fs, source: &Path, made: &[&Path]) -> bool {
-    let is_link = |path| async move { fs.symlink_metadata(path).await.is_ok_and(|meta| meta.is_symlink()) };
-    if is_link(source).await {
+async fn is_original_there(fs: &Fs, source: &Path, made: &[PathBuf]) -> bool {
+    let is_link =
+        |path: PathBuf| async move { fs.symlink_metadata(&path).await.is_ok_and(|meta| meta.is_symlink()) };
+    if is_link(source.to_path_buf()).await {
         let Ok(original) = fs.identity(source).await else { return false };
         for made in made {
-            if !is_link(made).await && fs.identity(made).await.is_ok_and(|made| made == original) {
+            if !is_link(made.clone()).await && fs.identity(made).await.is_ok_and(|made| made == original) {
                 return false;
             }
         }
@@ -231,6 +301,13 @@ async fn is_original_there(fs: &Fs, source: &Path, made: &[&Path]) -> bool {
 
 /// Moves a file back to where it was, also to another disk.
 async fn move_back(fs: &Fs, made: &Path, source: &Path) -> std::result::Result<(), FsError> {
+    // A script can have removed the folder of the download once that was empty. More than that is
+    // not made anew: the disk may be away.
+    if let Some(folder) = source.parent().filter(|folder| !folder.as_os_str().is_empty())
+        && !fs.exists(folder).await
+    {
+        fs.create_dir(folder).await?;
+    }
     match fs.rename(made, source).await {
         Err(error) if error.io_kind() == Some(ErrorKind::CrossesDevices) => {}
         done => return done,
@@ -244,6 +321,107 @@ async fn move_back(fs: &Fs, made: &Path, source: &Path) -> std::result::Result<(
 }
 
 impl Pipeline {
+    fn place_of_note(&self, version_id: i64) -> PathBuf {
+        self.core().fs().app_data().join(NOTES).join(format!("{version_id}.json"))
+    }
+
+    /// Writes down how far an import with a script is.
+    pub(crate) async fn write_note(&self, version_id: i64, note: &Note) -> Result<()> {
+        let fs = self.core().fs();
+        fs.create_dir_all(&fs.app_data().join(NOTES)).await?;
+        let text = serde_json::to_vec(note).map_err(|e| Error::Internal(e.to_string()))?;
+        Ok(fs.write_atomic(&self.place_of_note(version_id), text).await?)
+    }
+
+    /// Removes the note of an import that is over, and says whether it is gone.
+    pub(crate) async fn remove_note(&self, version_id: i64) -> bool {
+        match self.core().fs().remove_file(&self.place_of_note(version_id)).await {
+            Err(error) if error.io_kind() != Some(ErrorKind::NotFound) => {
+                tracing::warn!(%error, "the note of an import with a script could not be removed");
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// Undoes what a script did when the import cannot be finished, and gives the files that were
+    /// set aside their names back. A part of a file at the script's destination would be in the way
+    /// of every later import, or be taken for the whole.
+    pub(crate) async fn undo_script(&self, version: &Version, note: &Note, replaced: &[MediaFile]) {
+        let fs = self.core().fs();
+        take_back(fs, &note.source, &note.places(fs, version, replaced).await, version.id).await;
+        // While there is a note, a file that was set aside and has its name again would pass for
+        // the script's.
+        if self.remove_note(version.id).await {
+            for file in replaced {
+                give_name_back(fs, file).await;
+            }
+        }
+    }
+
+    /// Undoes an import with a script that Mediarr was stopped in, so that it can be done again.
+    /// Once the script was done and the old files are gone, its file is the one the version has,
+    /// and stays. Says why it has to wait, if so. The caller has the turn of the title, and the
+    /// folder of the version is there.
+    pub(crate) async fn recover_from_script(&self, version: &Version) -> Result<Option<String>> {
+        let fs = self.core().fs();
+        let Ok(text) = fs.read_to_string(&self.place_of_note(version.id)).await else { return Ok(None) };
+        let Ok(note) = serde_json::from_str::<Note>(&text) else {
+            self.remove_note(version.id).await;
+            return Ok(None);
+        };
+        let recorded = self.core().files().of_version(version.id).await?;
+        let (mut left, mut gone, mut has_name_back) = (Vec::new(), Vec::new(), false);
+        for file in &recorded {
+            let Some((_, lay)) = note.replaced.iter().find(|(id, _)| *id == file.id) else { continue };
+            let is_left = match lay {
+                Old::SetAside => !is_gone(fs, &aside(file)).await,
+                Old::InItsPlace => !is_gone(fs, Path::new(&file.path)).await,
+                Old::Missing => false,
+            };
+            if is_left {
+                left.push(file.clone());
+            } else {
+                // The old files are only deleted once the script is done.
+                has_name_back |= *lay == Old::SetAside && note.made.is_none();
+                gone.push(file);
+            }
+        }
+        let places = note.places(fs, version, &left).await;
+        let is_new = |file: &&MediaFile| !note.replaced.iter().any(|(id, _)| *id == file.id);
+        let is_recorded =
+            recorded.iter().filter(is_new).any(|file| places.iter().any(|at| at == Path::new(&file.path)));
+        if is_recorded || has_name_back {
+            self.remove_note(version.id).await;
+            return Ok(None);
+        }
+        if note.made.is_some() && left.is_empty() {
+            // One can have had the very name of the new file, which must not be taken for it.
+            for file in gone {
+                self.core().files().remove(file.id).await?;
+            }
+            self.remove_note(version.id).await;
+            return Ok(None);
+        }
+        if note.made.is_none() {
+            for place in &places {
+                if may_be_written(fs, place).await {
+                    return Ok(Some(format!(
+                        "Mediarr was stopped during an import with a script, which may still be writing {}; \
+                         what became of it is looked at half a minute after the last change",
+                        place.display()
+                    )));
+                }
+            }
+        }
+        tracing::warn!(
+            file = %note.source.display(), folder = %version.path,
+            "Mediarr was stopped during an import with a script; the import is undone and can be done again"
+        );
+        self.undo_script(version, &note, &left).await;
+        Ok(None)
+    }
+
     /// Gives recorded files their names back that were set aside for an import script when
     /// Mediarr was stopped. The caller has the turn of the title.
     pub(crate) async fn recover_set_aside(&self, recorded: &[MediaFile]) {

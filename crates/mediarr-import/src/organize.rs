@@ -80,7 +80,7 @@ pub struct RenamePreview {
 
 /// A recorded file with the custom formats it matches now and their score, and the names of the
 /// formats. What is recorded of them is how it was when the file was imported.
-fn with_formats_now(
+pub(crate) fn with_formats_now(
     file: MediaFile,
     title: &Title,
     formats: &FileFormats,

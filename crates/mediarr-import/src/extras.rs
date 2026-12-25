@@ -3,10 +3,11 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use mediarr_core::files::{ExtraKind, MediaFile, NewExtraFile, relative_to};
 use mediarr_core::media::library::Version;
-use mediarr_fs::{Entry, Fs};
+use mediarr_fs::{Entry, Fs, Identity};
 use mediarr_metafiles::MetadataFiles;
 use mediarr_releases::ReleaseKind;
 use mediarr_releases::parser::model::ParsedEpisode;
@@ -308,6 +309,46 @@ pub async fn import_extras(
     }
 }
 
+/// What tells a file from another one at its place: which one it is, its size and its date.
+type Mark = (Identity, u64, Option<SystemTime>);
+
+async fn mark_of(fs: &Fs, path: &Path) -> Option<Mark> {
+    let meta = fs.metadata(path).await.ok()?;
+    Some((fs.identity(path).await.ok()?, meta.len(), meta.modified().ok()))
+}
+
+/// What lies at the places of the extra files of `replaced` before an import script runs. It can
+/// write a subtitle under the name the old one has, and need not say so.
+pub(crate) async fn before_script(
+    pipeline: &Pipeline,
+    version_id: i64,
+    replaced: &[MediaFile],
+) -> Vec<(PathBuf, Option<Mark>)> {
+    let mut out = Vec::new();
+    if replaced.is_empty() {
+        return out;
+    }
+    let Ok(extras) = pipeline.core().files().extras_of_version(version_id).await else { return out };
+    for extra in extras.iter().filter(|e| replaced.iter().any(|old| Some(old.id) == e.media_file_id)) {
+        let path = PathBuf::from(&extra.path);
+        let mark = mark_of(pipeline.core().fs(), &path).await;
+        out.push((path, mark));
+    }
+    out
+}
+
+/// Those of the places that hold another file than `before`.
+pub(crate) async fn made_since(fs: &Fs, before: Vec<(PathBuf, Option<Mark>)>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for (path, mark) in before {
+        let now = mark_of(fs, &path).await;
+        if now.is_some() && now != mark {
+            out.push(path);
+        }
+    }
+    out
+}
+
 /// Takes files that an import script made anew off the record of the file they were of, so that
 /// they are not deleted with it.
 pub(crate) async fn keep(pipeline: &Pipeline, version_id: i64, made: &[PathBuf]) {
@@ -586,6 +627,25 @@ pub(crate) async fn discover_extras(
     let mut known = HashSet::new();
     for extra in extras {
         let path = PathBuf::from(&extra.path);
+        // The record of its video is gone. The file can be of another one by now, such as the same
+        // film with another ending, and is looked at like one that is not recorded.
+        if extra.media_file_id.is_none() && found.contains(&path) {
+            let is_free = match (extra.kind, &extra.consumer) {
+                (ExtraKind::Metadata, _) if extra.hash.is_none() => {
+                    MetadataFiles::recognise(pipeline.core(), version.title_id, version.id, &path)
+                        .await
+                        .is_some_and(|new| new.media_file_id.is_some())
+                }
+                (ExtraKind::Subtitle | ExtraKind::Other, None) => true,
+                _ => false,
+            };
+            if is_free {
+                match store.remove_extra(extra.id).await {
+                    Ok(()) => continue,
+                    Err(error) => tracing::warn!(%error, "the record of an extra file could not be removed"),
+                }
+            }
+        }
         let owner = files.iter().find(|file| Some(file.id) == extra.media_file_id);
         let is_strange = path.parent().is_some_and(|folder| others.contains(folder))
             || owner.is_some_and(|file| is_of_another(Path::new(&file.path), &path, &videos));

@@ -1324,11 +1324,27 @@ impl Pipeline {
             ImportResult::failed(&item.path, error)
         };
         let title = async {
-            let detail = self.core.library().get_title(title_id).await?;
+            let mut detail = self.core.library().get_title(title_id).await?;
             let handler = self.handler(&detail.title.media_type)?;
-            Ok::<_, Error>((detail, handler))
+            let (mut waits, mut scanned) = (None, false);
+            for version in &detail.title.versions {
+                if waits.is_some() || !self.is_folder_there(version).await {
+                    continue;
+                }
+                waits = self.recover_from_script(version).await?;
+                // An older program recorded the songs of live albums as those of the studio album,
+                // which would have them deleted with its files, and some files without a quality.
+                if waits.is_none() && self.has_records_to_check(&detail, version).await? {
+                    self.scan_version(&detail, version).await?;
+                    scanned = true;
+                }
+            }
+            if scanned {
+                detail = self.core.library().get_title(title_id).await?;
+            }
+            Ok::<_, Error>((detail, handler, waits))
         };
-        let (detail, handler) = match title.await {
+        let (detail, handler, waits) = match title.await {
             Ok(found) => found,
             Err(error) => {
                 let message = error.to_string();
@@ -1336,6 +1352,12 @@ impl Pipeline {
             }
         };
         let kind = handler.kind();
+        if let Some(why) = waits {
+            let refused = |item: &&ImportItem| {
+                ImportResult::refused(&item.path, vec![Rejection::temporary(BUSY, why.clone())])
+            };
+            return items.iter().map(refused).collect();
+        }
         let identified = self.identify_request(request, &detail, items).await;
         let mut results: Vec<Option<ImportResult>> = items.iter().map(|_| None).collect();
         let mut ready = Vec::with_capacity(items.len());
@@ -1631,7 +1653,7 @@ impl Pipeline {
             && file.instead.is_none()
             && let Some(place) = self.place_in(&file.version, &source).await?
         {
-            return self.record_in_place(item, detail, handler.kind(), file, place).await;
+            return self.record_in_place(request, item, detail, handler.kind(), file, place).await;
         }
         let Ready { mut local, version, items, rejections: of_group, instead, folder } = file;
         let formats = self.score_for_import(&mut local, detail, &version, &items).await;
@@ -1684,9 +1706,9 @@ impl Pipeline {
         // import script puts the file at its final place itself: an old file that is in its way
         // there is set aside until the script is done.
         let fs = self.core.fs();
-        let (mut scripted, mut was_free) = (None, false);
+        let (mut scripted, mut made_anew) = (None, Vec::new());
         if settings.use_script_import && !settings.script_import_path.trim().is_empty() {
-            was_free = script::set_aside(fs, &replaced, &destination).await?;
+            let mut note = script::set_aside(fs, &version, &replaced, &source, &relative).await?;
             let placing = Placing {
                 handler,
                 detail,
@@ -1699,22 +1721,37 @@ impl Pipeline {
                 destination: &destination,
                 request,
             };
-            let done = self.script_import(&placing).await;
-            if !matches!(done, Ok(Some(_))) {
-                script::put_back(fs, &replaced, &source, &destination, was_free, None).await;
+            let extras = crate::extras::before_script(self, version.id, &replaced).await;
+            let done = match self.write_note(version.id, &note).await {
+                Ok(()) => self.script_import(&placing).await,
+                Err(error) => Err(error),
+            };
+            let written = match &done {
+                Ok(Some(done)) => {
+                    note.done(&version, &done.file);
+                    self.write_note(version.id, &note).await
+                }
+                _ => Ok(()),
+            };
+            if !matches!(done, Ok(Some(_))) || written.is_err() {
+                self.undo_script(&version, &note, &replaced).await;
             }
-            scripted = done?;
+            written?;
+            scripted = done?.map(|done| (done, note));
+            if scripted.is_some() {
+                made_anew = crate::extras::made_since(fs, extras).await;
+            }
         }
         let deleted;
         let moved = match &scripted {
-            Some(done) => {
+            Some((done, note)) => {
                 crate::extras::keep(self, version.id, &done.extra_files).await;
+                crate::extras::keep(self, version.id, &made_anew).await;
                 match self.delete_replaced(detail, &version, &title, &replaced, &formats, &[&done.file]).await
                 {
                     Ok(gone) => deleted = gone,
                     Err(error) => {
-                        let made = Some(done.file.as_path());
-                        script::put_back(fs, &replaced, &source, &destination, was_free, made).await;
+                        self.undo_script(&version, note, &replaced).await;
                         return Err(error);
                     }
                 }
@@ -1745,10 +1782,22 @@ impl Pipeline {
                     let made = transfer::ensure_folder(fs, &settings, &root, parent).await;
                     made.map_err(Error::invalid)?;
                 }
-                let staged =
-                    transfer::stage_within(fs, &settings, &source, &destination, mode, must_stay, within)
-                        .await
-                        .map_err(Error::invalid)?;
+                let mut replaces = false;
+                for old in &replaced {
+                    replaces |= fs.symlink_metadata(Path::new(&old.path)).await.is_ok();
+                }
+                let staged = transfer::stage_within(
+                    fs,
+                    &settings,
+                    &source,
+                    &destination,
+                    mode,
+                    must_stay,
+                    within,
+                    replaces,
+                )
+                .await
+                .map_err(Error::invalid)?;
                 let place = [staged.place()];
                 match self.delete_replaced(detail, &version, &title, &replaced, &formats, &place).await {
                     Ok(gone) => deleted = gone,
@@ -1782,10 +1831,14 @@ impl Pipeline {
                 ..record_of(&local, &version, items.clone(), relative)
             })
             .await?;
-        if let Some(done) = &scripted {
+        if let Some((done, _)) = &scripted {
+            self.remove_note(version.id).await;
             crate::extras::record_made(self, &version, &record, &done.file, &done.extra_files).await;
+            if let Some(folder) = destination.parent().filter(|_| !made_anew.is_empty()) {
+                crate::extras::record_beside(self, &version, folder).await;
+            }
         }
-        if settings.import_extra_files && !scripted.is_some_and(|done| done.leave_extras) {
+        if settings.import_extra_files && !scripted.is_some_and(|(done, _)| done.leave_extras) {
             crate::extras::import_extras(self, &local, &record, request).await;
         }
         if let Some(group) = self.group_handler(&detail.title.media_type) {
@@ -1880,6 +1933,7 @@ impl Pipeline {
     /// the request leaves out stays as it was recorded.
     async fn record_in_place(
         &self,
+        request: &ImportRequest,
         item: &ImportItem,
         detail: &TitleDetail,
         kind: ReleaseKind,
@@ -1918,10 +1972,20 @@ impl Pipeline {
             }
             None => files.add(new).await?,
         };
-        if kind == ReleaseKind::Movie {
-            // A film has one file, and this is it. The others stay on disk.
-            for other in recorded.iter().filter(|f| f.id != record.id) {
+        // A film has one file, and so has an episode or a track, and this is it. The others stay on
+        // disk, and are recorded for what else they hold.
+        for other in recorded.iter().filter(|f| f.id != record.id) {
+            let rest: Vec<i64> =
+                other.item_ids.iter().copied().filter(|item| !record.item_ids.contains(item)).collect();
+            if kind != ReleaseKind::Movie && rest.len() == other.item_ids.len() {
+                continue;
+            }
+            // One whose own turn comes in the same request keeps what is recorded of it.
+            let is_asked_for = request.items.iter().any(|item| item.path == other.path);
+            if kind == ReleaseKind::Movie || (rest.is_empty() && !is_asked_for) {
                 files.remove(other.id).await?;
+            } else {
+                files.update(other.id, NewMediaFile { item_ids: rest, ..MediaFiles::as_new(other) }).await?;
             }
         }
         if let Some(group) = self.group_handler(&detail.title.media_type) {
