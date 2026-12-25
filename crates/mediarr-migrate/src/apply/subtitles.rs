@@ -11,13 +11,15 @@ use mediarr_db::sea_orm::{ActiveModelTrait, EntityTrait, QuerySelect};
 use mediarr_subtitles::Subtitles;
 use mediarr_subtitles::entity::history as history_row;
 use mediarr_subtitles::model::SubtitleProviderInput;
-use mediarr_subtitles::profiles::{ANY_CUTOFF, HiMode, SubtitleProfileInput, SubtitleProfileItem};
+use mediarr_subtitles::profiles::{
+    ANY_CUTOFF, HiMode, SubtitleProfile, SubtitleProfileInput, SubtitleProfileItem,
+};
 use mediarr_subtitles::providers::FieldKind;
 use mediarr_subtitles::settings::SubtitleSettings;
 use serde_json::{Map, Value, json};
 
 use super::library::inside;
-use super::one_by_one;
+use super::{Place, leave_shared, one_by_one, place};
 use crate::ctx::{Ctx, MapKey, Since, upsert};
 use crate::model::SourceApp;
 use crate::print;
@@ -560,6 +562,26 @@ fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
+/// The id a language profile has at Bazarr.
+fn profile_id(record: &Value) -> Option<String> {
+    v::i(record, "profileId").or_else(|| v::i(record, "id")).map(|i| i.to_string())
+}
+
+/// The fingerprint of a language profile.
+fn profile_print(record: &Value) -> String {
+    let named = ["name", "items", "cutoff", "originalFormat", "mustContain", "mustNotContain", "tag"];
+    print::of(&print::picked(record, &named))
+}
+
+/// Notes what the language profiles of an install say, for the installs that have the same ones.
+pub fn note_profiles(ctx: &mut Ctx, src: &SourceData) {
+    for record in src.list("subtitleProfile") {
+        if let Some(id) = profile_id(record) {
+            ctx.say(src, "subtitleProfile", &id, profile_print(record));
+        }
+    }
+}
+
 pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let records = src.list("subtitleProfile");
     ctx.tally.found(&src.key, "subtitleProfile", records.len());
@@ -567,14 +589,14 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let service = subtitles(ctx)?;
-    let existing = service.profiles().await.map_err(ext)?;
+    let mut existing = match ctx.planned("subtitleProfile") {
+        Some(here) => here,
+        None => service.profiles().await.map_err(ext)?,
+    };
     for record in records {
-        let Some(id) = v::i(record, "profileId").or_else(|| v::i(record, "id")).map(|i| i.to_string()) else {
-            continue;
-        };
+        let Some(id) = profile_id(record) else { continue };
         let name = v::name_of(record);
-        let named = ["name", "items", "cutoff", "originalFormat", "mustContain", "mustNotContain", "tag"];
-        let print = print::of(&print::picked(record, &named));
+        let print = profile_print(record);
         let here: Vec<(i64, &str)> = existing.iter().map(|p| (p.id, p.name.as_str())).collect();
         if ctx.since_named(src, "subtitleProfile", &id, &name, &print, &here) != Since::Take {
             continue;
@@ -619,7 +641,7 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 "none of its languages has this number, so it was imported without a cutoff",
             );
         }
-        let input = SubtitleProfileInput {
+        let mut input = SubtitleProfileInput {
             name: name.clone(),
             profile_type: Default::default(),
             items,
@@ -628,17 +650,42 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
             original_format: truthy(v::get(record, "originalFormat")),
             must_contain: words("mustContain"),
             must_not_contain: words("mustNotContain"),
-            tag: v::s(record, "tag").filter(|t| !t.is_empty()),
+            // As it is stored, for telling whether another install has the same.
+            tag: v::s(record, "tag").map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()),
         };
+        input.must_contain.retain(|word| !word.trim().is_empty());
+        input.must_not_contain.retain(|word| !word.trim().is_empty());
         if let Err(e) = input.check() {
             ctx.tally.failed(&src.key, "subtitleProfile", &name, e);
             continue;
         }
-        let target = ctx
-            .mapped(src, "subtitleProfile", &id)
-            .filter(|t| existing.iter().any(|p| p.id == *t))
-            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id))
-            .or_else(|| ctx.planned_named("subtitleProfile", &name));
+        let Place { target, name: wanted, settled, shared } = place(
+            ctx,
+            src,
+            ("subtitleProfile", &id),
+            &name,
+            &existing,
+            |p| (p.id, p.name.as_str()),
+            |p| {
+                p.profile_type == input.profile_type
+                    && p.items == input.items
+                    && p.cutoff == input.cutoff
+                    && p.original_format == input.original_format
+                    && p.must_contain == input.must_contain
+                    && p.must_not_contain == input.must_not_contain
+                    && p.tag == input.tag
+            },
+        );
+        if let Some(shared) = shared {
+            leave_shared(ctx, src, "subtitleProfile", &name, shared, "titles");
+            continue;
+        }
+        if let Some(kept) = target.filter(|_| settled) {
+            ctx.tally.merged(&src.key, "subtitleProfile");
+            ctx.remember_as(src, "subtitleProfile", &id, kept, &name, &print).await?;
+            continue;
+        }
+        input.name = wanted;
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -651,7 +698,20 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember_as(src, "subtitleProfile", &id, stand_in, &name, &print).await?;
-            ctx.plan_name("subtitleProfile", &name, stand_in);
+            existing.retain(|p| p.id != stand_in);
+            existing.push(SubtitleProfile {
+                id: stand_in,
+                name: input.name,
+                profile_type: input.profile_type,
+                items: input.items,
+                groups: input.groups,
+                cutoff: input.cutoff,
+                original_format: input.original_format,
+                must_contain: input.must_contain,
+                must_not_contain: input.must_not_contain,
+                tag: input.tag,
+                titles: 0,
+            });
             continue;
         }
         let outcome = match target {
@@ -666,10 +726,13 @@ pub async fn profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.merged(&src.key, "subtitleProfile");
                 }
                 ctx.remember_as(src, "subtitleProfile", &id, profile.id, &name, &print).await?;
+                existing.retain(|p| p.id != profile.id);
+                existing.push(profile);
             }
             Err(e) => ctx.tally.failed(&src.key, "subtitleProfile", &name, e.to_string()),
         }
     }
+    ctx.plan("subtitleProfile", existing);
     Ok(())
 }
 

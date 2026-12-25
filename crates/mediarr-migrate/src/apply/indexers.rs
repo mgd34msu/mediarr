@@ -24,7 +24,7 @@ use mediarr_releases::language::Language;
 use serde_json::{Map, Value};
 
 use super::basics::{real, tags_for};
-use super::{free_name, rank};
+use super::{Place, free_name, leave_shared, place, rank};
 use crate::ctx::{Ctx, Since};
 use crate::model::SourceApp;
 use crate::print;
@@ -269,6 +269,21 @@ fn own_settings(fields: &mut Fields) {
     }
 }
 
+/// The fingerprint of an app profile.
+fn app_profile_print(record: &Value) -> String {
+    let named = ["name", "enableRss", "enableAutomaticSearch", "enableInteractiveSearch", "minimumSeeders"];
+    print::of(&print::picked(record, &named))
+}
+
+/// Notes what the app profiles of an install say, for the installs that have the same ones.
+pub fn note_app_profiles(ctx: &mut Ctx, src: &SourceData) {
+    for record in src.list("appProfile") {
+        if let Some(id) = v::source_id(record) {
+            ctx.say(src, "appProfile", &id, app_profile_print(record));
+        }
+    }
+}
+
 pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
     let records = src.list("appProfile");
     ctx.tally.found(&src.key, "appProfile", records.len());
@@ -276,29 +291,49 @@ pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
         return Ok(());
     }
     let service = indexers(ctx)?;
-    let existing = service.profiles().await?;
+    let mut existing = match ctx.planned("appProfile") {
+        Some(here) => here,
+        None => service.profiles().await?,
+    };
     for record in records {
         let Some(id) = v::source_id(record) else { continue };
         let name = v::name_of(record);
-        let named =
-            ["name", "enableRss", "enableAutomaticSearch", "enableInteractiveSearch", "minimumSeeders"];
-        let print = print::of(&print::picked(record, &named));
+        let print = app_profile_print(record);
         let here: Vec<(i64, &str)> = existing.iter().map(|p| (p.id, p.name.as_str())).collect();
         if ctx.since_named(src, "appProfile", &id, &name, &print, &here) != Since::Take {
             continue;
         }
-        let input = AppProfileInput {
+        let mut input = AppProfileInput {
             name: name.clone(),
             enable_rss: v::b(record, "enableRss").unwrap_or(true),
             enable_automatic_search: v::b(record, "enableAutomaticSearch").unwrap_or(true),
             enable_interactive_search: v::b(record, "enableInteractiveSearch").unwrap_or(true),
             minimum_seeders: v::i32_of(record, "minimumSeeders").unwrap_or(1),
         };
-        let target = ctx
-            .mapped(src, "appProfile", &id)
-            .filter(|t| existing.iter().any(|p| p.id == *t))
-            .or_else(|| existing.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id))
-            .or_else(|| ctx.planned_named("appProfile", &name));
+        let Place { target, name: wanted, settled, shared } = place(
+            ctx,
+            src,
+            ("appProfile", &id),
+            &name,
+            &existing,
+            |p| (p.id, p.name.as_str()),
+            |p| {
+                p.enable_rss == input.enable_rss
+                    && p.enable_automatic_search == input.enable_automatic_search
+                    && p.enable_interactive_search == input.enable_interactive_search
+                    && p.minimum_seeders == input.minimum_seeders
+            },
+        );
+        if let Some(shared) = shared {
+            leave_shared(ctx, src, "appProfile", &name, shared, "indexers");
+            continue;
+        }
+        if let Some(kept) = target.filter(|_| settled) {
+            ctx.tally.merged(&src.key, "appProfile");
+            ctx.remember_as(src, "appProfile", &id, kept, &name, &print).await?;
+            continue;
+        }
+        input.name = wanted;
         if ctx.dry_run {
             let stand_in = match target {
                 Some(t) => {
@@ -311,7 +346,15 @@ pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                 }
             };
             ctx.remember_as(src, "appProfile", &id, stand_in, &name, &print).await?;
-            ctx.plan_name("appProfile", &name, stand_in);
+            existing.retain(|p| p.id != stand_in);
+            existing.push(AppProfile {
+                id: stand_in,
+                name: input.name,
+                enable_rss: input.enable_rss,
+                enable_automatic_search: input.enable_automatic_search,
+                enable_interactive_search: input.enable_interactive_search,
+                minimum_seeders: input.minimum_seeders,
+            });
             continue;
         }
         let outcome = match target {
@@ -326,10 +369,13 @@ pub async fn app_profiles(ctx: &mut Ctx, src: &SourceData) -> Result<()> {
                     ctx.tally.merged(&src.key, "appProfile");
                 }
                 ctx.remember_as(src, "appProfile", &id, profile.id, &name, &print).await?;
+                existing.retain(|p| p.id != profile.id);
+                existing.push(profile);
             }
             Err(e) => ctx.tally.failed(&src.key, "appProfile", &name, e.to_string()),
         }
     }
+    ctx.plan("appProfile", existing);
     Ok(())
 }
 
