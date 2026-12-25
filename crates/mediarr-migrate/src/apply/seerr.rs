@@ -18,6 +18,7 @@ use mediarr_users::tasks::AVAILABILITY_SYNC;
 use serde_json::{Map, Value, json};
 
 use super::basics::{root_at, root_folders_here};
+use super::late_profile;
 use super::library::version_name;
 use crate::ctx::{Ctx, MapKey, Since, touch, upsert};
 use crate::model::SourceApp;
@@ -261,6 +262,11 @@ impl Taken {
         true
     }
 
+    /// Takes a setting of which Seerr says what it said before.
+    fn again(&mut self, place: &str, name: &str, said: &Value) {
+        self.0.push((place.to_string(), name.to_string(), print::of(said)));
+    }
+
     /// Leaves out a setting that has no place here after all.
     fn leave(&mut self, place: &str) {
         self.0.retain(|(taken, _, _)| taken != place);
@@ -487,18 +493,26 @@ pub async fn request_settings(ctx: &mut Ctx, src: &SourceData, installs: &[&Sour
                         }
                     }
                 }
-                if let Some(name) = v::s(server, "activeProfileName")
-                    && taken.takes(ctx, src, &place("profileId"), &called("activeProfileName"), &json!(name))
-                {
-                    match profiles.iter().find(|p| p.name.eq_ignore_ascii_case(&name)) {
-                        Some(p) => {
-                            defaults.insert(key("profileId"), json!(p.id));
-                        }
-                        None => {
-                            taken.leave(&place("profileId"));
+                if let Some(name) = v::s(server, "activeProfileName") {
+                    let (at, called, said) = (place("profileId"), called("activeProfileName"), json!(name));
+                    // The profiles of one name of two installs are two here when they differ.
+                    let of = install_of(ctx, installs, app, server).zip(v::i(server, "activeProfileId"));
+                    let own = of.and_then(|(at, id)| ctx.mapped(at, "qualityProfile", &id.to_string()));
+                    let named = || profiles.iter().find(|p| p.name.eq_ignore_ascii_case(&name)).map(|p| p.id);
+                    let current = defaults.get(&key("profileId")).and_then(Value::as_i64);
+                    if taken.takes(ctx, src, &at, &called, &said) {
+                        if let Some(id) = own.or_else(named) {
+                            defaults.insert(key("profileId"), json!(id));
+                        } else {
+                            taken.leave(&at);
                             let why = "no quality profile of Mediarr has this name";
                             ctx.tally.unmapped(&src.key, area.clone(), "activeProfileName", Some(name), why);
                         }
+                    } else if let Some((install, id)) = of
+                        && let Some(id) = late_profile(ctx, install, Some(id), current, false)
+                    {
+                        taken.again(&at, &called, &said);
+                        defaults.insert(key("profileId"), json!(id));
                     }
                 }
                 if four_k && taken.takes(ctx, src, &place("enabled"), &called("is4k"), &json!(true)) {

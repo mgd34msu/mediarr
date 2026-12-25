@@ -1035,6 +1035,30 @@ fn gone_print(before: Option<&str>) -> String {
     parts.join(".")
 }
 
+/// Whether a version was noted with this fingerprint as one whose title its install has no more.
+pub(super) fn is_gone(print: Option<&str>) -> bool {
+    print.and_then(|print| print.split('.').nth(1)) == Some(GONE)
+}
+
+/// The ids of the titles an install has, when its list was read whole: only such a list tells
+/// what is not in it.
+fn listed(src: &SourceData) -> Option<HashSet<String>> {
+    let whole = !src.problems.iter().any(|(kind, _)| kind == "title");
+    whole.then(|| src.list("title").iter().filter_map(v::source_id).collect())
+}
+
+/// The versions the other installs of the same application have, each with their instances. An
+/// install that has the title no more, as this run or an earlier one saw, is not among them: a
+/// title can be given from one to another with its files left where they are.
+fn versions_of_others(ctx: &Ctx, src: &SourceData, all: &[&SourceData]) -> HashMap<i64, Vec<String>> {
+    let of_app = all.iter().filter(|other| other.app == src.app);
+    let lists: HashMap<&str, HashSet<String>> =
+        of_app.filter_map(|other| Some((other.instance.as_str(), listed(other)?))).collect();
+    ctx.of_other_instances(src, "version", |instance, id, print| {
+        !is_gone(print) && lists.get(instance).is_none_or(|ids| ids.contains(id))
+    })
+}
+
 /// The profile a version has, as it is noted for one that waits for its own.
 fn profile_text(version: &Version) -> String {
     version.profile_id.unwrap_or_default().to_string()
@@ -1579,10 +1603,9 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
         by_link: by_link.into_iter().map(|(k, id)| (k.to_lowercase(), id)).collect(),
         absent: Default::default(),
         detached: Default::default(),
-        others: ctx.of_other_instances(src, "version"),
+        others: versions_of_others(ctx, src, all),
         taken: Default::default(),
     };
-    let known = ctx.mapped_all(src, "version");
     let total = titles.len() as u64;
     for (n, record) in titles.iter().enumerate() {
         if n % PROGRESS_EVERY == 0 {
@@ -1596,7 +1619,6 @@ pub async fn library(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
         }
     }
     ctx.progress("importing", &src.key, "title", total, total);
-    titles_gone_there(ctx, src, &lib, known).await?;
     for (parent, count) in std::mem::take(&mut lib.detached) {
         ctx.tally.unmapped(
             &src.key,
@@ -1695,26 +1717,38 @@ fn taken_by(
 
 /// Stops monitoring what an install brought and has no more: its files went with it, so it would
 /// be missing here and downloaded again. The title stays, and so does what was changed here since.
-/// `known` are the versions the install had brought before this run, by its ids of the titles.
-async fn titles_gone_there(
+/// What another install has now stays as that one says, so this comes once the titles of all
+/// installs were gone through. `known` are the versions the install had brought before this run,
+/// by its ids of the titles.
+pub async fn titles_gone_there(
     ctx: &mut Ctx,
     src: &SourceData,
-    lib: &Library<'_>,
+    all: &[&SourceData],
     known: HashMap<String, i64>,
 ) -> Result<()> {
-    // Only a list that was read whole tells what is not in it.
-    if src.problems.iter().any(|(kind, _)| kind == "title") {
-        return Ok(());
-    }
-    let listed: HashSet<String> = src.list("title").iter().filter_map(v::source_id).collect();
+    let Some(listed) = listed(src) else { return Ok(()) };
     let (there, mut gone): (Vec<_>, Vec<_>) = known.into_iter().partition(|(id, _)| listed.contains(id));
     // A title that was removed and added again is there under another id.
     let again: HashSet<i64> = listed.iter().filter_map(|id| ctx.mapped(src, "version", id)).collect();
-    gone.retain(|(id, version)| {
-        let handled = ctx.print_before(src, "version", id).is_some_and(|p| p.split('.').nth(1) == Some(GONE));
-        !handled && !again.contains(version) && !lib.others.contains_key(version)
-    });
+    gone.retain(|(id, version)| !is_gone(ctx.print_before(src, "version", id)) && !again.contains(version));
     gone.sort_by_key(|(_, version)| *version);
+    let others = versions_of_others(ctx, src, all);
+    let (given, gone): (Vec<_>, Vec<_>) =
+        gone.into_iter().partition(|(_, version)| others.contains_key(version));
+    for (id, version) in given {
+        let Some(title) = ctx.mapped(src, "title", &id) else { continue };
+        let name = match ctx.core.library().get_title(title).await {
+            Ok(detail) => detail.title.name,
+            Err(Error::NotFound(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        let app = src.app.unwrap_or(SourceApp::Radarr);
+        let now: Vec<String> =
+            others[&version].iter().map(|instance| crate::source::key_of(app, instance)).collect();
+        ctx.tally.updated(&src.key, "title", format!("{name} (given to {})", now.join(", ")));
+        // Nothing of what it said counts any more, should the title come back to it.
+        ctx.remember_quietly(src, "version", &id, version, &gone_print(None)).await?;
+    }
     // Another library under the name of this install does not say that its titles were removed.
     if gone.len() > there.len() {
         ctx.tally.unmapped(
@@ -1746,14 +1780,19 @@ async fn titles_gone_there(
             is(1, json!(true)) && (is(0, json!(folder)) || is(0, json!(format!("{folder}/"))))
         });
         if version.monitored && !as_brought && !ctx.overwrite {
+            let why = if before.is_some() {
+                "It was changed in Mediarr since it was imported"
+            } else {
+                "It was imported by an older version of Mediarr, which did not note whether it was changed here since"
+            };
             ctx.tally.unmapped(
                 &src.key,
                 "library",
                 name.clone(),
                 None,
                 format!(
-                    "{} does not have this title any more. It was changed in Mediarr since it was imported, so it \
-                     is still monitored here: remove it or stop monitoring it when you do not want it",
+                    "{} does not have this title any more. {why}, so it is still monitored here: remove it or \
+                     stop monitoring it when you do not want it",
                     src.key
                 ),
             );
@@ -1768,7 +1807,13 @@ async fn titles_gone_there(
         }
         let now = if version.monitored { "removed there, not monitored any more" } else { "removed there" };
         ctx.tally.updated(&src.key, "title", format!("{name} ({now})"));
-        ctx.remember_quietly(src, "version", &id, version.id, &gone_print(before.as_deref())).await?;
+        let gone = gone_print(before.as_deref());
+        // Should it come back, it still waits for its quality profile.
+        let gone = match ctx.lacks(src, "version", &id) {
+            Some(stand_in) => lacking(&gone, stand_in),
+            None => gone,
+        };
+        ctx.remember_quietly(src, "version", &id, version.id, &gone).await?;
     }
     Ok(())
 }

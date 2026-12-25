@@ -130,7 +130,8 @@ const FILES_SINCE: &str = "core_0010_library_files";
 /// wrong album: the songs of a live album were taken for those of the studio album.
 const MATCHED_BY_FOLDER_SINCE: &str = "core_0014_command_name_index";
 
-/// Stands for a version whose records were checked in the set of what was looked at.
+/// Stands for a version whose records were checked before an import in the set of what was looked
+/// at.
 fn checked_mark(version: &Version) -> u64 {
     let mut state = std::hash::DefaultHasher::new();
     ("records", version.id, &version.path).hash(&mut state);
@@ -227,7 +228,7 @@ impl Pipeline {
                 let detail = self.core().library().get_title(title_id).await?;
                 let mut out = Vec::new();
                 for version in &detail.title.versions {
-                    out.push(self.scan_version(&detail, version).await?);
+                    out.push(self.scan_version(&detail, version, false).await?);
                 }
                 Ok(out)
             })
@@ -246,7 +247,7 @@ impl Pipeline {
         self.for_title(detail.title.id, Work::Scanning, async {
             let detail = self.core().library().get_title(detail.title.id).await?;
             let version = pick_version(&detail, Some(version.id))?;
-            self.scan_version(&detail, &version).await
+            self.scan_version(&detail, &version, false).await
         })
         .await
     }
@@ -256,8 +257,14 @@ impl Pipeline {
     }
 
     /// Scans the folder of one version. The caller has the turn of the title and has read
-    /// `detail` in it.
-    pub(crate) async fn scan_version(&self, detail: &TitleDetail, version: &Version) -> Result<ScanResult> {
+    /// `detail` in it. `before_import` says that files can be deleted next because of what is
+    /// recorded.
+    pub(crate) async fn scan_version(
+        &self,
+        detail: &TitleDetail,
+        version: &Version,
+        before_import: bool,
+    ) -> Result<ScanResult> {
         let kind = self.handler(&detail.title.media_type)?.kind();
         let mut result =
             ScanResult { title_id: detail.title.id, version_id: version.id, ..Default::default() };
@@ -279,8 +286,11 @@ impl Pipeline {
         let others = self.folders_of_others(version, &found).await?;
         let kept = self.check_recorded(detail, version, recorded, &found, &others, &mut result).await?;
         found.retain(|path| !path.parent().is_some_and(|folder| others.contains(folder)));
-        let (mut kept, identified) = self.look_again(detail, version, kept, &found, &mut result).await?;
-        self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(checked_mark(version));
+        let (mut kept, identified) =
+            self.look_again(detail, version, kept, &found, before_import, &mut result).await?;
+        if before_import {
+            self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(checked_mark(version));
+        }
         self.read_qualities(detail, version, &mut kept, &mut result).await?;
         self.analyze_again(&kept, &mut result).await?;
         self.record_unknown(detail, version, &kept, &found, identified, &mut result).await?;
@@ -435,13 +445,16 @@ impl Pipeline {
     /// matched again. The files of an album are also matched again, all together, when they are
     /// said to be of several releases of it and when more of them came: which release it is
     /// shows only in the whole. For files loose in the folder of the version, whose name says
-    /// nothing of an album, the album in their tags counts.
+    /// nothing of an album, the album in their tags counts. It counts for all of them
+    /// `before_import`: a live album's folder can have the name of the studio album too, or have
+    /// been renamed to it. A look at every file of the library is too much for each scan.
     async fn look_again(
         &self,
         detail: &TitleDetail,
         version: &Version,
         mut kept: Vec<MediaFile>,
         found: &[PathBuf],
+        before_import: bool,
         result: &mut ScanResult,
     ) -> Result<(Vec<MediaFile>, Found)> {
         let Some(handler) = self.group_handler(&detail.title.media_type) else {
@@ -459,7 +472,8 @@ impl Pipeline {
         let made_here = |file: &MediaFile| was_found_here(version, &roots, file);
         let old = self.old_records(version, &kept).await?;
         let is_old = |file: &MediaFile| old.contains(&file.id);
-        let is_strange = |file: &MediaFile| is_old(file) && named(file) == Some(0);
+        let mut strange: HashSet<i64> =
+            kept.iter().filter(|file| is_old(file) && named(file) == Some(0)).map(|file| file.id).collect();
 
         let mut best: HashMap<i64, i64> = HashMap::new();
         let worth: HashMap<i64, _> =
@@ -491,6 +505,12 @@ impl Pipeline {
             beside_other_discs(Path::new(&file.path)).parent() == Some(Path::new(&version.path))
         };
         let whole = |items: &[i64]| items.first().and_then(|item| whole_above(&by_id, *item));
+        let names_another = async |file: &MediaFile| {
+            let Some(album) = whole(&file.item_ids) else { return false };
+            let of_album = |item: &&Item| item.id == album || item.parent_id == Some(album);
+            let album: Vec<&Item> = detail.items.iter().filter(of_album).collect();
+            crate::group::names_another(self.core(), Path::new(&file.path), &album).await
+        };
         for ((_, _, folder), paths) in groups(entries) {
             let mut group = Group::default();
             for path in paths {
@@ -509,13 +529,7 @@ impl Pipeline {
                 }
                 let mut others = Group::default();
                 for file in group.recorded {
-                    let Some(album) = whole(&file.0.item_ids) else { continue };
-                    let album: Vec<&Item> = detail
-                        .items
-                        .iter()
-                        .filter(|item| item.id == album || item.parent_id == Some(album))
-                        .collect();
-                    if crate::group::names_another(self.core(), Path::new(&file.0.path), &album).await {
+                    if names_another(file.0).await {
                         others.recorded.push(file);
                     }
                 }
@@ -533,7 +547,14 @@ impl Pipeline {
                     releases.entry(whole_above(&by_id, release)).or_default().insert(release);
                 }
             }
-            if group.recorded.iter().any(|file| is_strange(file.0))
+            if before_import {
+                for Recorded(file) in &group.recorded {
+                    if is_old(file) && !strange.contains(&file.id) && names_another(file).await {
+                        strange.insert(file.id);
+                    }
+                }
+            }
+            if group.recorded.iter().any(|file| strange.contains(&file.0.id))
                 || releases.values().any(|of_album| of_album.len() > 1)
                 || !group.unknown.is_empty()
             {
@@ -545,7 +566,7 @@ impl Pipeline {
         let mut changed: HashMap<i64, Option<MediaFile>> = HashMap::new();
         for group in again {
             let mut state = std::hash::DefaultHasher::new();
-            (version.id, &group).hash(&mut state);
+            (version.id, before_import, &group).hash(&mut state);
             if !self.looked_at.lock().unwrap_or_else(|e| e.into_inner()).insert(state.finish()) {
                 continue;
             }
@@ -564,7 +585,7 @@ impl Pipeline {
                 let items = match now.items {
                     Ok(items) if now.rejections.is_empty() && !items.is_empty() => items,
                     Ok(items) if is_loose(file) && whole(&items) == whole(&file.item_ids) => continue,
-                    _ if !is_strange(file) => continue,
+                    _ if !strange.contains(&file.id) => continue,
                     _ => {
                         self.drop_record(file, "it is of nothing the library has", result).await?;
                         changed.insert(file.id, None);

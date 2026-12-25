@@ -21,7 +21,7 @@ use mediarr_notifications::targets;
 use mediarr_notifications::types::{Input, KindView, Triggers, View};
 use serde_json::{Map, Value, json};
 
-use super::basics::{root_at, root_folders_here, tags_for};
+use super::basics::{root_at, root_folders_here, tags_for, tags_of};
 use super::fields::{Filled, described, fill};
 use super::library::int_choice;
 use super::{counterpart, free_name, late_profile, name_for, refusal};
@@ -248,21 +248,32 @@ impl From<Stored> for Here {
     }
 }
 
+/// What the record of another install that has a notification too says of it.
+struct Theirs<'a> {
+    record: &'a Value,
+    settings: Map<String, Value>,
+    tags: Vec<i64>,
+}
+
 /// The settings and tags of a notification that another install, or a person, set up too:
-/// what it lacks is filled in, and what both have differently stays. A notification without
-/// tags hears of every title, so either of the two having none leaves none.
+/// what it lacks is filled in, and what both have differently stays, unless `others`, which are
+/// all that have it, say the same as the record. A notification without tags hears of every
+/// title, so any of them having none leaves none.
 fn join(
     ctx: &mut Ctx,
     src: &SourceData,
     current: &Here,
     record: Map<String, Value>,
     tags: &[i64],
+    others: Option<&[Theirs<'_>]>,
 ) -> (Map<String, Value>, Vec<i64>) {
     let area = format!("notification: {}", current.name);
     let mut settings = current.settings.as_object().cloned().unwrap_or_default();
     for (key, value) in record {
         let old = settings.get(&key).map(v::comparable).unwrap_or_default();
-        if old.is_empty() {
+        let is_said_by =
+            |theirs: &Theirs<'_>| theirs.settings.get(&key).map(v::comparable) == Some(v::comparable(&value));
+        if old.is_empty() || others.is_some_and(|others| others.iter().all(is_said_by)) {
             settings.insert(key, value);
         } else if old != v::comparable(&value) {
             ctx.tally.unmapped(
@@ -274,15 +285,18 @@ fn join(
             );
         }
     }
-    let theirs = current.tags.clone();
-    let mut all = if tags.is_empty() || theirs.is_empty() {
+    let theirs: Vec<&[i64]> = match others {
+        Some(others) => others.iter().map(|theirs| theirs.tags.as_slice()).collect(),
+        None => vec![&current.tags],
+    };
+    let mut all = if tags.is_empty() || theirs.iter().any(|theirs| theirs.is_empty()) {
         Vec::new()
     } else {
-        tags.iter().chain(&theirs).copied().collect()
+        tags.iter().chain(theirs.iter().copied().flatten()).copied().collect()
     };
     all.sort_unstable();
     all.dedup();
-    if all.len() != tags.len() || all.len() != theirs.len() {
+    if all.len() != tags.len() || theirs.iter().any(|theirs| all.len() != theirs.len()) {
         let why = if all.is_empty() {
             "it was merged with a notification of which one has no tags, so tags do not limit it any more"
         } else {
@@ -366,8 +380,34 @@ fn renewed_sign_in(
     (renewed && !sign_in.values().any(v::is_masked)).then_some(sign_in)
 }
 
+/// What each other install that has the notification `target` says of it now. `all` are the
+/// installs of the run: None when one that has it is not among them, or was not read.
+fn theirs<'a>(
+    ctx: &Ctx,
+    src: &SourceData,
+    all: &[&'a SourceData],
+    kind: &KindView,
+    target: i64,
+) -> Option<Vec<Theirs<'a>>> {
+    let mut out = Vec::new();
+    for (app, instance, id) in ctx.others_behind(src, "notification", target) {
+        let of: &'a SourceData = all.iter().find(|s| s.app == Some(app) && s.instance == instance)?;
+        let mut records = of.list("notification").iter();
+        match records.find(|n| v::source_id(n).as_deref() == Some(id.as_str())) {
+            Some(record) => {
+                let filled = fill(app, &kind.id, &described(&kind.fields), &v::settings_of(record));
+                out.push(Theirs { record, settings: filled.settings, tags: tags_of(ctx, of, record) });
+            }
+            // It was removed there.
+            None if of.problems.is_empty() => {}
+            None => return None,
+        }
+    }
+    Some(out)
+}
+
 /// Whether every other install that has the notification `target` was changed to go where the
-/// record goes. `all` are the installs of the run: one that is not among them says nothing.
+/// record goes.
 fn all_go_there(
     ctx: &Ctx,
     src: &SourceData,
@@ -376,19 +416,8 @@ fn all_go_there(
     record: &Record<'_>,
     target: i64,
 ) -> bool {
-    ctx.others_behind(src, "notification", target).into_iter().all(|(app, instance, id)| {
-        let Some(of) = all.iter().find(|s| s.app == Some(app) && s.instance == instance) else {
-            return false;
-        };
-        let mut records = of.list("notification").iter();
-        match records.find(|n| v::source_id(n).as_deref() == Some(id.as_str())) {
-            Some(theirs) => {
-                let filled = fill(app, &kind.id, &described(&kind.fields), &v::settings_of(theirs));
-                same_place(record, &Value::Object(filled.settings)) == Some(true)
-            }
-            // It was removed there.
-            None => of.problems.is_empty(),
-        }
+    theirs(ctx, src, all, kind, target).is_some_and(|others| {
+        others.into_iter().all(|theirs| same_place(record, &Value::Object(theirs.settings)) == Some(true))
     })
 }
 
@@ -585,7 +614,14 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData, all: &[&SourceDat
             Some(current) => {
                 let alone = ctx.other_owners(src, "notification", current.id).is_empty();
                 let own = alone && before == Some(current.id);
-                by_hand = alone && (!own || ctx.mapped(src, BY_HAND, &id) == Some(current.id));
+                let joined = ctx.mapped(src, BY_HAND, &id) == Some(current.id);
+                by_hand = alone && (!own || joined);
+                // What the others say counts when each of them can say it, and nobody else has a say.
+                let others = theirs(ctx, src, all, kind, current.id).filter(|_| {
+                    before == Some(current.id)
+                        && !joined
+                        && ctx.other_owners(src, BY_HAND, current.id).is_empty()
+                });
                 let (settings, all_tags) = if own {
                     let mut settings = current.settings.as_object().cloned().unwrap_or_default();
                     settings.extend(filled.settings);
@@ -597,7 +633,7 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData, all: &[&SourceDat
                     all_tags.dedup();
                     (settings, all_tags)
                 } else {
-                    join(ctx, src, current, filled.settings, &tags)
+                    join(ctx, src, current, filled.settings, &tags, others.as_deref())
                 };
                 let was = current.triggers.clone();
                 // One this install alone has announces what the install says, and no more.
@@ -606,7 +642,16 @@ pub async fn notifications_of(ctx: &mut Ctx, src: &SourceData, all: &[&SourceDat
                     (triggers_of(record, &was), media.clone())
                 } else {
                     let media = media_of_both((&was, &current.media_types), (&triggers, &media));
-                    (either(&was, &triggers), media)
+                    let both = match &others {
+                        // On is what one of them has on, and what none knows is as it was.
+                        Some(others) => {
+                            let says = || std::iter::once(record).chain(others.iter().map(|o| o.record));
+                            let known = says().fold(was.clone(), |here, r| triggers_of(r, &here));
+                            says().fold(known, |all, r| either(&all, &triggers_of(r, &Triggers::default())))
+                        }
+                        None => either(&was, &triggers),
+                    };
+                    (both, media)
                 };
                 silenced = was.any() && !both.any();
                 let still_on = only_on_in(&both, &triggers_of(record, &was));

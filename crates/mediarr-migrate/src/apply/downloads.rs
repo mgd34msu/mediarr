@@ -227,6 +227,7 @@ struct Sharer {
     instance: String,
     tags: Vec<i64>,
     enable: bool,
+    place: (String, i64),
 }
 
 impl Sharer {
@@ -243,7 +244,13 @@ fn sharers(ctx: &Ctx, src: &SourceData, all: &[&SourceData], target: i64) -> Vec
             let of = all.iter().find(|s| s.app == Some(app) && s.instance == instance)?;
             let mut records = of.list("downloadClient").iter();
             let record = records.find(|r| v::source_id(r).as_deref() == Some(id.as_str()))?;
-            Some(Sharer { app, instance, tags: tags_of(ctx, of, record), enable: enabled_at(record) })
+            Some(Sharer {
+                app,
+                instance,
+                tags: tags_of(ctx, of, record),
+                enable: enabled_at(record),
+                place: place(&Value::Object(v::settings_of(record))),
+            })
         })
         .collect()
 }
@@ -727,11 +734,40 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                 if !say.everything && priority != current.priority {
                     left.push(("priority".into(), json!(priority), json!(current.priority)));
                 }
+                let there = place(&current.settings);
+                if say.everything && !wanted_place.0.is_empty() && there != wanted_place {
+                    let stay: Vec<String> = sharing
+                        .iter()
+                        .filter(|s| s.place == there)
+                        .map(|s| crate::source::key_of(s.app, &s.instance))
+                        .collect();
+                    if !stay.is_empty() {
+                        ctx.tally.unmapped(
+                            &src.key,
+                            area.clone(),
+                            "host",
+                            Some(there.0),
+                            format!(
+                                "{} is the client of {} too, and goes to the new address for all; if they go \
+                                 on with the old one, add a client of their own for it",
+                                current.name,
+                                stay.join(" and ")
+                            ),
+                        );
+                    }
+                }
                 let shared = !owners.is_empty() || before.is_none();
+                // A client this install alone has follows it: it is on, and has the tags, as the
+                // install says. One others have too stays on while any of them uses it, and one
+                // added here by hand stays on anyway.
+                let own = !shared && !by_name;
                 // Taking downloads out of the client also deletes their files, so an install
                 // that leaves them there decides for all.
                 let mut both = |key: &str, have: bool| {
                     let Some(mine) = v::b(record, key) else { return have };
+                    if own {
+                        return mine;
+                    }
                     if mine && !have {
                         left.push((key.into(), json!(true), json!(false)));
                     } else if have && !mine && shared {
@@ -751,18 +787,16 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                 let remove_completed_downloads =
                     both("removeCompletedDownloads", current.remove_completed_downloads);
                 let remove_failed_downloads = both("removeFailedDownloads", current.remove_failed_downloads);
-                // A client this install alone has follows it: it is on, and has the tags, as the
-                // install says. One others have too stays on while any of them uses it, and one
-                // added here by hand stays on anyway.
-                let own = !shared && !by_name;
                 let enabled = enabled_at(record);
-                let off_at_all = before.is_some()
-                    && !by_name
-                    && owners.iter().all(|(a, i)| {
-                        let mut theirs = sharing.iter().filter(|s| s.is_of(*a, i)).peekable();
-                        theirs.peek().is_some() && theirs.all(|s| !s.enable)
-                    });
-                let enable = enabled || current.enable && !off_at_all;
+                let at_all = |is_so: fn(&Sharer, &[i64]) -> bool| {
+                    before.is_some()
+                        && !by_name
+                        && owners.iter().all(|(a, i)| {
+                            let mut theirs = sharing.iter().filter(|s| s.is_of(*a, i)).peekable();
+                            theirs.peek().is_some() && theirs.all(|s| is_so(s, &tags))
+                        })
+                };
+                let enable = enabled || current.enable && !at_all(|s, _| !s.enable);
                 switched_off = current.enable && !enable;
                 if enable && !enabled {
                     left.push(("enable".into(), json!(false), json!(true)));
@@ -773,9 +807,10 @@ pub async fn clients(ctx: &mut Ctx, src: &SourceData, all: &[&SourceData]) -> Re
                     .flat_map(|r| tags_of(ctx, src, r))
                     .chain(leaving.iter().flat_map(|s| s.tags.iter().copied()))
                     .collect();
-                let mut all_tags = if own { Vec::new() } else { current.tags.clone() };
+                let same_at_all = at_all(|s, tags| same_tags(&s.tags, tags));
+                let mut all_tags = if same_at_all { Vec::new() } else { current.tags.clone() };
                 all_tags.retain(|t| !others.contains(t) || tags.contains(t));
-                if owners.is_empty() || !leaving.is_empty() {
+                if owners.is_empty() || !leaving.is_empty() || same_at_all {
                     all_tags.extend(ctx.kept_tags(tags.clone()));
                     all_tags.sort_unstable();
                     all_tags.dedup();
