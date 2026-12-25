@@ -136,6 +136,13 @@ same, and imported side by side with the instance added to the name when they di
 each version keeps the profile it had. A title has one delay profile, so of two installs' delay
 profiles for the same titles the first stays, and the report lists what the other had differently.
 
+When only one of the installs changes a **quality profile** they share, the next import gives that
+install a copy of its own (`HD (radarr-4k)`) and moves its titles to it; those of the other keep what
+they have. A custom format, a Prowlarr app profile or a Bazarr language profile they share changes
+only once it was changed in the same way at all of them. Until then it stays as it is, and the report
+names the install that wants it otherwise. An import of only one of the installs counts the others as
+not having the change.
+
 Keep the name of an install from one run to the next. Under another name it counts as another
 install: its titles are then left out, because the folder they are in belongs to the install of
 the earlier run, and the report says under which name to import it.
@@ -382,6 +389,16 @@ what the install said of it, so a later run makes nothing twice:
   lists those that were left.
 - **A file the old program has replaced or deleted** is taken out of the library when it is also gone
   from the disk. No file is deleted.
+
+What a record had to do without because something else could not be imported is filled in by a later
+import that has it, unless you have chosen something else since. This holds for the quality profile of
+a title, the score of a custom format in a profile, the indexer of a release profile, and the root
+folder and profile of an import list.
+
+Versions of Mediarr before the first release did not note what the installs said. The first import
+after an update from one of them therefore writes everything again, over what you changed since, and
+brings back what you removed, except titles. The dry run says so when that is the case, and later
+imports leave both alone.
 
 To have the state of the installs back over all of that, turn on *Import everything again* in the
 wizard, or give the command `--overwrite`. What you changed is then written over, and what you removed
