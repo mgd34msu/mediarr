@@ -206,10 +206,8 @@ fn other_names(record: &Value, key: &str, shaped: impl Fn(&Value) -> Option<Valu
 /// Another name of a movie. One that came from a release or from a person is kept as the
 /// library's own; the others are read anew with the movie's information.
 fn alternate_title(other: &Value) -> Option<Value> {
-    let from = match int_choice(v::get(other, "sourceType"), &["tmdb", "mappings", "user", "indexer"]) {
-        Some(own @ ("user" | "indexer")) => own,
-        _ => "tmdb",
-    };
+    let from = int_choice(v::get(other, "sourceType"), &["tmdb", "mappings", "user", "indexer"]);
+    let from = from.filter(|from| ["user", "indexer"].contains(from)).unwrap_or("tmdb");
     Some(json!({ "title": v::s(other, "title")?, "country": null, "language": null, "sourceType": from }))
 }
 
