@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use mediarr_core::commands::{Priority, Trigger};
 use mediarr_core::config::{Config, Overrides};
 use mediarr_core::logs::{Console, ConsoleFilter, ProcessLog};
 use mediarr_core::media::MediaModule;
@@ -181,7 +182,16 @@ pub async fn migrate(
             dry_run: args.dry_run,
             overwrite: args.overwrite,
         };
-        Ok::<_, StartError>(migrator.execute(&request, None).await?)
+        let detail = migrator.execute(&request, None).await;
+        // The subtitles of the files it brought are looked at in the background, which ends with
+        // this command. The next start goes through the whole library for them at once.
+        if !args.dry_run {
+            let (index, body) = (mediarr_subtitles::tasks::INDEX, serde_json::Value::Null);
+            if let Err(error) = core.commands().push(index, body, Priority::Normal, Trigger::System).await {
+                tracing::warn!(%error, "subtitle index not queued");
+            }
+        }
+        Ok::<_, StartError>(detail?)
     }
     .await;
     core.close().await;

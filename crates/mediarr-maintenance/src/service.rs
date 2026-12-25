@@ -740,6 +740,14 @@ impl Maintenance {
         };
         let started = mediarr_db::now();
         let refused = !dry_run && input.actions.iter().any(|a| a.deletes()) && self.core().fs().safe_mode();
+        // Asked first, so that the queue is not older than this. After a start it is empty until the
+        // clients have answered, which says nothing about their downloads yet.
+        let answered: Option<HashSet<i64>> = match (input.kind, self.downloads()) {
+            (RuleKind::Stalled, Ok(downloads)) => {
+                Some(downloads.client_answers().await.into_keys().collect())
+            }
+            _ => None,
+        };
         let found = match input.kind {
             RuleKind::Stalled => self.stalled_found(&input, started).await.map(|found| (found, None)),
             RuleKind::Cleanup => self.cleanup_found(&input, started, !dry_run && !refused).await,
@@ -749,7 +757,7 @@ impl Maintenance {
                 (RunStatus::Failed, Vec::new(), format!("The rule could not look at everything: {error}"))
             }
             Ok((found, note)) => {
-                let remembered = self.grace(row.id, &input, &found, started).await?;
+                let remembered = self.grace(row.id, &input, &found, answered.as_ref(), started).await?;
                 let waiting = &remembered.waiting;
                 let mut done = Vec::with_capacity(found.len());
                 let mut stopped: Option<String> = None;
@@ -927,14 +935,23 @@ impl Maintenance {
     /// Which of what was found is still in its grace period, and which the rule has dealt
     /// with already. What matches is remembered from the first time it matched; what no longer
     /// matches is forgotten, so its grace starts over. Something dealt with starts over too
-    /// when a newer file arrives.
+    /// when a newer file arrives. A download that is not found because its client is not among those
+    /// that have `answered` since the start stays remembered for a day, as long as its looks are.
     async fn grace(
         &self,
         rule_id: i64,
         input: &RuleInput,
         found: &[Found],
+        answered: Option<&HashSet<i64>>,
         now: DateTime<Utc>,
     ) -> Result<Remembered> {
+        let forgotten = now - Duration::minutes(MAX_WINDOW_MINUTES);
+        let unheard = |c: &candidate::Model| {
+            let client = c.subject_key.split_once(':').and_then(|(client, _)| client.parse::<i64>().ok());
+            c.last_matched_at >= forgotten
+                && answered.zip(client).is_some_and(|(answered, client)| !answered.contains(&client))
+        };
+        let unheard = &unheard;
         let (firsts, handled) = self
             .core()
             .db()
@@ -945,6 +962,9 @@ impl Maintenance {
                     .await?;
                 let listed: HashMap<String, &Found> =
                     found.iter().map(|f| (candidate_key(&f.key), f)).collect();
+                let (kept, known): (Vec<_>, Vec<_>) =
+                    known.into_iter().partition(|c| !listed.contains_key(&c.subject_key) && unheard(c));
+                let kept: Vec<i64> = kept.into_iter().map(|c| c.id).collect();
                 // What was dealt with is remembered while an exclusion keeps it, too.
                 let gone: Vec<i64> = known
                     .iter()
@@ -964,6 +984,7 @@ impl Maintenance {
                 candidate::Entity::update_many()
                     .col_expr(candidate::Column::LastMatchedAt, Expr::value(now))
                     .filter(candidate::Column::RuleId.eq(rule_id))
+                    .filter(candidate::Column::Id.is_not_in(kept))
                     .exec(&*txn)
                     .await?;
                 let mut firsts = HashMap::new();

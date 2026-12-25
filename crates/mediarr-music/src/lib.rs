@@ -301,6 +301,7 @@ impl Extension for MusicExtension {
                 .min(Duration::from_secs(6 * 3600)),
         )?;
         core.health().register(Arc::new(RemovedArtistCheck(core.clone())));
+        core.health().register(Arc::new(MergedArtistCheck(core.clone())));
         core.health().register(Arc::new(FingerprintCheck(core.clone())));
         core.provide(artists);
         Ok(())
@@ -358,6 +359,41 @@ async fn removed_artists(core: &Core) -> mediarr_core::Result<Vec<String>> {
             None => name,
         })
         .collect())
+}
+
+/// Two artists of the library that MusicBrainz made one. The refresh of the one that went leaves
+/// it as it is until one of them is deleted.
+struct MergedArtistCheck(Core);
+
+#[async_trait::async_trait]
+impl HealthCheck for MergedArtistCheck {
+    fn name(&self) -> &'static str {
+        "MergedArtistCheck"
+    }
+
+    fn triggers(&self) -> Vec<&'static str> {
+        vec!["title"]
+    }
+
+    async fn check(&self) -> Vec<HealthIssue> {
+        let Ok(merged) = data::merged(&self.0).await else { return Vec::new() };
+        let mut out = Vec::new();
+        for (id, name, mbid, into) in merged {
+            let Ok(known) = data::known_as(&self.0, &into).await else { continue };
+            // With the other one deleted, the next refresh brings this one up to date.
+            let Some((_, other)) = known.into_iter().find(|(other, _)| *other != id) else { continue };
+            out.push(HealthIssue {
+                source: self.name().into(),
+                level: Level::Warning,
+                message: format!(
+                    "MusicBrainz merged the artist {name} ({mbid}) into {other} ({into}), and both are in the \
+                     library. {name} is no longer refreshed, and {other} does not get the albums {name} has. \
+                     Delete the one of them you do not need"
+                ),
+            });
+        }
+        out
+    }
 }
 
 /// Fingerprinting is allowed but cannot happen: fpcalc is not installed, or there is no

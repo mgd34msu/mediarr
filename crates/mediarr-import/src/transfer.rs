@@ -22,9 +22,32 @@ use utoipa::ToSchema;
 pub enum ImportMode {
     /// Move what may be moved, hard link or copy what a client still seeds.
     #[default]
+    #[serde(alias = "Auto")]
     Auto,
+    #[serde(alias = "Move")]
     Move,
+    #[serde(alias = "Copy")]
     Copy,
+}
+
+impl ImportMode {
+    /// What the body of a command asks for as its `importMode`, and [`ImportMode::Auto`] when it
+    /// names none. Capital and small letters are the same, as in Sonarr and Radarr, for which the
+    /// scripts that send these commands were written. Any other word is an error: taken for `auto`,
+    /// it could move a file that a torrent client still needs where it is.
+    pub fn of_command(body: &serde_json::Value) -> Result<Self, String> {
+        let asked = body
+            .as_object()
+            .and_then(|fields| fields.iter().find(|(name, _)| name.eq_ignore_ascii_case("importMode")))
+            .filter(|(_, mode)| !mode.is_null());
+        let Some((_, mode)) = asked else { return Ok(Self::Auto) };
+        match mode.as_str().unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "move" => Ok(Self::Move),
+            "copy" => Ok(Self::Copy),
+            _ => Err(format!("importMode is auto, move or copy, not {mode}")),
+        }
+    }
 }
 
 /// What was done to put a file in place.

@@ -655,6 +655,7 @@ impl CommandHandler for DownloadedEpisodesScan {
     }
 
     fn validate(&self, body: &Value) -> std::result::Result<(), String> {
+        ImportMode::of_command(body)?;
         match body.get("path").and_then(Value::as_str) {
             Some(path) if Path::new(path).is_absolute() => Ok(()),
             _ => Err("DownloadedEpisodesScan needs the whole path of a folder or file".into()),
@@ -664,8 +665,7 @@ impl CommandHandler for DownloadedEpisodesScan {
     async fn run(&self, _ctx: &CommandContext, body: Value) -> Outcome {
         let path = body.get("path").and_then(Value::as_str).ok_or("DownloadedEpisodesScan needs path")?;
         let download_id = body.get("downloadClientId").and_then(Value::as_str);
-        let mode: ImportMode =
-            body.get("importMode").and_then(|m| serde_json::from_value(m.clone()).ok()).unwrap_or_default();
+        let mode = ImportMode::of_command(&body)?;
         let results = pipeline(&self.0)?
             .import_folder_of(Some(MEDIA_TYPE), path, download_id, mode)
             .await

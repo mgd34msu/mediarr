@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -31,6 +32,13 @@ use crate::tags::Tags;
 
 /// Free space in the data directory below which a warning is raised.
 const LOW_SPACE: u64 = 500 * 1024 * 1024;
+
+/// How often the stop asks whether the database is there at all while it waits for something to be
+/// written there, and how long that answer may take. All of it together has to fit
+/// between the time the server gives running commands (35 seconds) and the 45 seconds after which
+/// Docker and systemd end the process by force.
+const ASK_AFTER: Duration = Duration::from_secs(1);
+const ANSWERS_WITHIN: Duration = Duration::from_secs(2);
 
 /// How the background parts of the core run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +86,8 @@ struct Inner {
     /// What makes this process the only one on its data directory and database; let go of
     /// when the core is closed.
     instance: tokio::sync::Mutex<Option<Instance>>,
+    /// See [`Core::closing`].
+    closing: AtomicBool,
     started_at: DateTime<Utc>,
 }
 
@@ -490,6 +500,7 @@ impl Core {
                 provided: std::sync::Mutex::new(Declarations::new()),
                 followers: std::sync::Mutex::new(Vec::new()),
                 instance: tokio::sync::Mutex::new(Some(instance)),
+                closing: AtomicBool::new(false),
                 started_at: mediarr_db::now(),
             }),
         };
@@ -647,6 +658,7 @@ impl Core {
     /// them. For the moment a stop is asked for, while open requests are still answered;
     /// [`Core::stop`] comes after it.
     pub async fn begin_stop(&self) {
+        self.inner.closing.store(true, Ordering::SeqCst);
         self.inner.scheduler.shutdown();
         self.inner.commands.begin_shutdown().await;
     }
@@ -660,21 +672,65 @@ impl Core {
         }
         self.inner.scheduler.shutdown();
         self.inner.health.shutdown();
-        self.inner.commands.shutdown(grace).await;
+        let ended = self.inner.commands.shutdown(grace);
+        self.wait_while_database_answers(grace, ended, "writing down how the last commands ended").await;
+    }
+
+    /// Waits for `work`, a part of the stop that writes to the database: for `grace`, and then for
+    /// as long as the database answers. Each statement for a server that is out of reach takes half
+    /// a minute to fail, and the process would be ended by force before the last of them has.
+    /// Whether the work was done.
+    async fn wait_while_database_answers(
+        &self,
+        grace: Duration,
+        work: impl Future<Output = ()>,
+        what: &str,
+    ) -> bool {
+        let mut work = std::pin::pin!(work);
+        let mut patience = grace;
+        while tokio::time::timeout(patience, &mut work).await.is_err() {
+            let answers = tokio::select! {
+                () = &mut work => return true,
+                answers = self.database_answers() => answers,
+            };
+            if !answers {
+                tracing::warn!("the database does not answer; stopping goes on without {what}");
+                return false;
+            }
+            patience = ASK_AFTER;
+        }
+        true
+    }
+
+    /// Whether the database can be reached now. A SQLite database always can: it is a file.
+    async fn database_answers(&self) -> bool {
+        self.inner.db.sqlite_path().is_some()
+            || matches!(tokio::time::timeout(ANSWERS_WITHIN, self.inner.db.conn().ping()).await, Ok(Ok(())))
     }
 
     /// Writes everything reported so far to the stored log, stops it, and closes the
     /// database. Nothing reported afterwards is stored: the stored log needs the database.
     pub async fn close(&self) {
+        self.inner.closing.store(true, Ordering::SeqCst);
         // Before the database goes, so that the last thing reported is written too.
-        self.inner.logs.shutdown().await;
-        if let Err(e) = self.inner.db.close().await {
+        let written = self.inner.logs.shutdown();
+        let stored =
+            self.wait_while_database_answers(Duration::ZERO, written, "storing the last log records").await;
+        // With the server gone there is nobody to take leave of, and waiting for it takes long.
+        let limit = if stored && self.database_answers().await { Duration::MAX } else { ASK_AFTER };
+        if let Ok(Err(e)) = tokio::time::timeout(limit, self.inner.db.close()).await {
             tracing::warn!(error = %e, "the database did not close cleanly");
         }
         // Last: from here on another process may take the data directory and the database.
         if let Some(instance) = self.inner.instance.lock().await.take() {
-            instance.release().await;
+            let _ = tokio::time::timeout(limit, instance.release()).await;
         }
+    }
+
+    /// Whether the application is about to close, and the database with it. What goes through a
+    /// long list in the background begins with nothing more then.
+    pub fn closing(&self) -> bool {
+        self.inner.closing.load(Ordering::SeqCst)
     }
 
     pub fn config(&self) -> &Config {
